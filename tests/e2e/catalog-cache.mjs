@@ -50,6 +50,7 @@ try {
       if (command === "read_session") return { meta: state.rows[args.agent].find(s => s.sessionId === args.sessionId),
         events: [{ type: "user", message: { content: "Read-only fixture question" } }] };
       if (command === "resume_command") return `qoder --resume ${args.sessionId}`;
+      if (command === "resume_in_terminal") return "terminal";
       if (command === "plugin:clipboard-manager|write_text") { state.copied = args.text; return null; }
       if (command === "delete_session") {
         state.deleted.push(args.sessionId); state.rows[args.agent] = state.rows[args.agent].filter(s => s.sessionId !== args.sessionId); return null;
@@ -154,7 +155,7 @@ try {
   await page.waitForFunction(() => window.__CACHE_TEST__.copied === "qoder --resume q1");
   await shortcuts.getByRole("button", { name: "在终端恢复（Qoder question）" }).click();
   await page.waitForFunction(() => window.__CACHE_TEST__.calls.some(({ command, args }) =>
-    command === "resume_in_terminal" && args.agent === "qoder" && args.sessionId === "q1" && args.cwd === "/tmp/source" && !args.fork));
+    command === "resume_in_terminal" && args.agent === "qoder" && args.sessionId === "q1" && args.cwd === "/tmp/source" && !args.fork && args.terminal === "auto"));
   await shortcuts.getByRole("button", { name: "删除（Qoder question）" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "移入废纸篓", exact: true }).click();
   await page.waitForFunction(() => window.__CACHE_TEST__.deleted.length === 1);

@@ -489,6 +489,15 @@ details[open] > summary > .details-caret { transform: rotate(90deg); }
 }
 
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.terminal-launch-error { overflow-wrap: anywhere; }
+.settings-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.settings-field + .notice { margin-top: 10px; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: var(--radius-sm); }
 ::-webkit-scrollbar-thumb:hover { background: var(--bg-hover); }

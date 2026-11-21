@@ -1,6 +1,7 @@
 mod agents;
 mod session_catalog;
 mod session_watch;
+mod terminal;
 mod usage;
 
 pub fn run_usage_collector_if_requested() -> Option<i32> {
@@ -34,7 +35,7 @@ fn exit_blocked(app: &tauri::AppHandle) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn install_guarded_quit(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+fn install_app_menu(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
     let menu = Menu::default(app)?;
     let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() else {
@@ -62,6 +63,10 @@ fn install_guarded_quit(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error
         Some("CmdOrCtrl+Q"),
     )?;
     app_menu.insert(&quit, position)?;
+    let settings = MenuItem::with_id(app, "asm-settings", "设置…", true, Some("CmdOrCtrl+Comma"))?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    app_menu.insert(&settings, 1)?;
+    app_menu.insert(&separator, 1)?;
     app.set_menu(menu)?;
     Ok(())
 }
@@ -411,29 +416,26 @@ async fn resume_command(
 }
 
 #[tauri::command]
+async fn terminal_options(app: tauri::AppHandle) -> Result<terminal::TerminalOptions, String> {
+    terminal::options(app).await
+}
+
+#[tauri::command]
 async fn resume_in_terminal(
+    app: tauri::AppHandle,
     agent: String,
     session_id: String,
     cwd: Option<String>,
     fork: Option<bool>,
-) -> Result<(), String> {
-    run_backend(move || {
+    terminal: Option<terminal::Terminal>,
+) -> Result<terminal::Terminal, String> {
+    let command = run_backend(move || {
         let source = agents::find_source(&agent)?;
-        let cmd = source
+        source
             .resume_command(&session_id, fork.unwrap_or(false))
-            .ok_or_else(|| "该 Agent 不支持恢复会话".to_string())?;
-        let full = match cwd {
-            Some(dir) => {
-                if !std::path::Path::new(&dir).is_dir() {
-                    return Err(format!("原工作目录不可用，无法恢复会话：{dir}"));
-                }
-                format!("cd -- {} && {}", agents::shell_quote(&dir), cmd)
-            }
-            None => cmd,
-        };
-        agents::run_in_terminal(&full)
-    })
-    .await
+            .ok_or_else(|| "该 Agent 不支持恢复会话".to_string())
+    }).await?;
+    terminal::launch(app, terminal.unwrap_or_default(), command, cwd).await
 }
 
 #[tauri::command]
@@ -551,7 +553,10 @@ pub fn run() {
         .manage(std::sync::Arc::new(SessionCatalogs::default()))
         .setup(|app| {
             #[cfg(target_os = "macos")]
-            install_guarded_quit(app.handle())?;
+            {
+                install_app_menu(app.handle())?;
+                tauri::async_runtime::spawn_blocking(terminal::cleanup);
+            }
             let sync_app = app.handle().clone();
             app.manage(usage::collector::Desktop::start(move |status| {
                 let _ = sync_app.emit("usage-sync-status", status);
@@ -577,6 +582,13 @@ pub fn run() {
         .on_menu_event(|app, event| {
             if event.id().as_ref() == "asm-guarded-quit" && !exit_blocked(app) {
                 app.exit(0);
+            }
+            if event.id().as_ref() == "asm-settings" {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = window.emit("app-settings-requested", ());
+                }
             }
         })
         .on_window_event(|window, event| {
@@ -623,6 +635,7 @@ pub fn run() {
             set_session_archived,
             resume_command,
             resume_in_terminal,
+            terminal_options,
             get_current_config,
             list_profiles,
             save_profile,

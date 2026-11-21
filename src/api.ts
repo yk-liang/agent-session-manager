@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { TerminalApp, TerminalOptions, TerminalPreference } from "./terminal";
 import type {
   AgentInfo,
   Catalog,
@@ -92,13 +93,17 @@ export const resumeInTerminal = (
   sessionId: string,
   cwd?: string,
   fork = false,
+  terminal: TerminalPreference = "auto",
 ) =>
-  invoke<void>("resume_in_terminal", {
+  invoke<TerminalApp>("resume_in_terminal", {
     agent,
     sessionId,
     cwd: cwd ?? null,
     fork,
+    terminal,
   });
+
+export const terminalOptions = () => invoke<TerminalOptions>("terminal_options");
 
 export const getCurrentConfig = (agent: string) =>
   invoke<CurrentConfig>("get_current_config", { agent });

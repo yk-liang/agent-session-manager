@@ -16,7 +16,7 @@
   <a href="https://github.com/yk-liang/agent-session-manager/releases/latest"><img src="docs/images/download.svg" alt="Download for macOS"></a>
 </p>
 
-- **Sessions (会话)** — Browse by project or search messages. Read conversations in Markdown, jump between prompts, or resume in Terminal.
+- **Sessions (会话)** — Browse by project or search messages. Read conversations in Markdown, jump between prompts, or resume in your terminal. Choose a terminal from the macOS menu bar: **Agent Session Manager → 设置…** (⌘,).
 - **Configuration (配置)** — Save profiles, preview changes before applying them, and restore backups.
 - **Usage (用量)** — Compare token usage, request counts, and estimated costs. Inspect individual requests and set custom model prices.
 

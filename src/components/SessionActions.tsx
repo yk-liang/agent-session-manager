@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "../api";
 import type { AgentInfo, SessionMeta } from "../types";
 import UiIcon from "./UiIcon";
+import { useResumeInTerminal } from "./TerminalActionsProvider";
 
 interface Props {
   agent: AgentInfo;
@@ -15,6 +16,7 @@ interface Props {
 }
 
 export default function SessionActions({ agent, session, onRequestDelete, onToggleArchive, toast, compact = false, disabled }: Props) {
+  const resume = useResumeInTerminal();
   const canResume = !session.archived && session.hasTranscript && (!agent.resumeEntrypoint || session.entrypoint === agent.resumeEntrypoint);
   const canDelete = agent.deletePolicy !== "readOnly";
   if (!canResume && !canDelete && !agent.supportsArchive) return null;
@@ -33,15 +35,6 @@ export default function SessionActions({ agent, session, onRequestDelete, onTogg
     }
   };
 
-  const resume = async (fork: boolean) => {
-    try {
-      await api.resumeInTerminal(agent.id, session.sessionId, session.cwd ?? undefined, fork);
-      toast(fork ? "已在终端启动分叉命令" : "已在终端启动恢复命令");
-    } catch (error) {
-      toast(String(error), true);
-    }
-  };
-
   const button = (label: string, icon: LucideIcon, onClick: () => void, danger = false) => (
     <button type="button" className={compact ? (danger ? "btn-icon btn-ghost danger" : "btn-icon btn-ghost") : danger ? "danger" : undefined} disabled={disabled}
       aria-label={compact ? `${label}（${session.title || session.sessionId}）` : undefined} onClick={onClick}>
@@ -55,9 +48,9 @@ export default function SessionActions({ agent, session, onRequestDelete, onTogg
   const buttons = (
     <>
       {canResume && button("复制恢复命令", Copy, copyResume)}
-      {canResume && button("在终端恢复", Terminal, () => resume(false))}
+      {canResume && button("在终端恢复", Terminal, () => resume(agent.id, session, false))}
       {canResume && !compact && agent.supportsFork && (
-        <button type="button" disabled={disabled} onClick={() => resume(true)}>分叉会话</button>
+        <button type="button" disabled={disabled} onClick={() => resume(agent.id, session, true)}>分叉会话</button>
       )}
       {agent.supportsArchive && button(session.archived ? "取消归档" : "归档",
         session.archived ? ArchiveRestore : Archive, () => onToggleArchive(session))}

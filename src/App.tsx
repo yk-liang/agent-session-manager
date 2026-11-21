@@ -9,6 +9,7 @@ import SessionList from "./components/SessionList";
 import SessionDetailView from "./components/SessionDetail";
 import SessionDeleteDialog, { type SessionDeletion, type SessionDeleteTarget } from "./components/SessionDeleteDialog";
 import BatchDeleteProgress from "./components/BatchDeleteProgress";
+import TerminalActionsProvider from "./components/TerminalActionsProvider";
 import ConfigPanel from "./components/ConfigPanel";
 import UsagePanel from "./usage/UsagePanel";
 import ConfirmDialog from "./components/ConfirmDialog";
@@ -419,7 +420,7 @@ export default function App() {
     }
   };
 
-  return (
+  return <TerminalActionsProvider blocked={sessionActionsBusy || configActivity.busy} toast={showToast}>
     <div className="app" inert={batchDeleteProgress !== null}>
       <header className="topbar">
         <AgentSwitcher agents={availableAgents} value={tab === "usage" ? usageAgent : selectedAgent} allowAll={tab === "usage"}
@@ -559,5 +560,5 @@ export default function App() {
         {toast?.msg}
       </div>
     </div>
-  );
+  </TerminalActionsProvider>;
 }

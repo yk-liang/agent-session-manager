@@ -443,35 +443,6 @@ fn is_executable(path: &Path) -> bool {
         .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// 在新终端窗口中执行命令（仅 macOS，通过 osascript 驱动 Terminal）
-#[cfg(target_os = "macos")]
-pub fn run_in_terminal(cmd: &str) -> Result<(), String> {
-    let script = concat!(
-        "on run argv\n",
-        "tell application \"Terminal\"\n",
-        "activate\n",
-        "do script (item 1 of argv)\n",
-        "end tell\n",
-        "end run"
-    );
-    let output = std::process::Command::new("osascript")
-        .args(["-e", script, "--", cmd])
-        .output()
-        .map_err(|e| format!("调用 osascript 失败：{e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "打开终端失败：{}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn run_in_terminal(_cmd: &str) -> Result<(), String> {
-    Err("终端恢复目前仅支持 macOS".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

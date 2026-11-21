@@ -6,6 +6,7 @@ import type { AnalysisDimension, TrendMetric } from "./usage/metrics";
 import type { UsagePeriod } from "./usage/range";
 import type { TrendGroup } from "./usage/trend";
 import type { RequestOutcome } from "./usage/types";
+import { terminalPreferences, type TerminalPreference } from "./terminal.ts";
 
 const STORAGE_KEY = "agent-session-manager.ui-preferences.v1";
 const LEGACY_MARKDOWN = "agent-session-manager.markdown.v1";
@@ -34,6 +35,7 @@ interface UiPreferences {
   usageAnalysis: { trendMetric: TrendMetric; trendGroup: TrendGroup; dimension: AnalysisDimension; shareMetric: TrendMetric };
   // Each Agent, including the aggregate "all" view, keeps a separate filter set.
   requestFilters: Record<string, RequestSelection | undefined>;
+  terminal: TerminalPreference;
 }
 
 export type PreferenceKey = keyof UiPreferences;
@@ -75,6 +77,7 @@ function readPreferences(storage: StorageAccess): UiPreferences {
     (value): value is number => typeof value === "number" && Number.isFinite(value) && value >= MIN_WIDTHS[panel],
   ) ?? DEFAULT_WIDTHS[panel];
   return {
+    terminal: choice(saved.terminal, "auto", terminalPreferences),
     agents: {
       local: agentId(agents.local) && agents.local !== "all" ? agents.local : null,
       usage: agentId(agents.usage) ? agents.usage : "all",
