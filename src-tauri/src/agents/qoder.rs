@@ -1,12 +1,13 @@
-//! QoderCLI 数据源：~/.qoder/projects 下的 Claude 系 JSONL 会话。
+//! 两版 Qoder 共用 JSONL 解析，标题、配置和会话操作始终使用所属版本的数据根。
 //! 配置方案快照事务见 `profiles.rs`。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::claude_family::{self, FamilyOptions};
 use super::deletion::{Outcome, PreserveUsage};
 use super::{shell_quote, AgentSource, ConfigFile, SessionDetail};
 
+mod cli;
 mod desktop;
 mod grouping;
 
@@ -15,17 +16,52 @@ const OPTS: FamilyOptions = FamilyOptions {
     filter_non_cli_entrypoint: true,
 };
 
-pub fn qoder_dir() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".qoder")
+pub struct QoderSource {
+    id: &'static str,
+    name: &'static str,
+    root: PathBuf,
+    desktop_db: Option<PathBuf>,
 }
 
-fn projects_dir() -> PathBuf {
-    qoder_dir().join("projects")
+pub fn editions() -> [QoderSource; 2] {
+    editions_in(&dirs::home_dir().unwrap_or_default(), dirs::config_dir().as_deref())
+}
+
+pub(crate) fn editions_in(home: &Path, config: Option<&Path>) -> [QoderSource; 2] {
+    [
+        ("qoder", "Qoder", ".qoder", "com.qoder.app.stable"),
+        ("qoder-cn", "Qoder CN", ".qoder-cn", "com.qodercn.app.stable"),
+    ].map(|(id, name, folder, app)| QoderSource {
+        id, name,
+        root: home.join(folder),
+        desktop_db: config.map(|base| base.join(app).join("main.sqlite")),
+    })
+}
+
+impl QoderSource {
+    fn projects_dir(&self) -> PathBuf {
+        self.root.join("projects")
+    }
+
+    fn cli(&self) -> Option<PathBuf> {
+        // 某些桌面安装只有分发脚本。后续检查 --help，以实际启动器公布的选项为准。
+        let (binary, launchers): (&str, &[&str]) = match self.id {
+            "qoder-cn" => ("qoderclicn", &["qodercn", "qoder-cn"]),
+            _ => ("qodercli", &["qoder"]),
+        };
+        let local = self.root.join("bin").join(binary).join(binary);
+        super::find_executable(binary)
+            .or_else(|| super::is_executable(&local).then_some(local))
+            .or_else(|| launchers.iter().find_map(|name| {
+                let entry = self.root.join("entry").join(name);
+                super::is_executable(&entry).then_some(entry).or_else(|| super::find_executable(name))
+            }))
+    }
 }
 
 fn load_catalog(
-    root: &std::path::Path,
-    desktop_db: Option<&std::path::Path>,
+    root: &Path,
+    desktop_db: Option<&Path>,
     include_empty: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<super::Catalog, String> {
@@ -39,8 +75,8 @@ fn load_catalog(
 }
 
 fn load_session(
-    root: &std::path::Path,
-    desktop_db: Option<&std::path::Path>,
+    root: &Path,
+    desktop_db: Option<&Path>,
     project_dir: &str,
     session_id: &str,
 ) -> Result<SessionDetail, String> {
@@ -54,70 +90,62 @@ fn load_session(
     Ok(detail)
 }
 
-pub fn resolve_qoder_bin() -> String {
-    let entry = qoder_dir().join("entry").join("qoder");
-    if entry.exists() {
-        entry.to_string_lossy().to_string()
-    } else {
-        "qoder".to_string()
-    }
-}
-
-pub struct QoderSource;
-
 impl AgentSource for QoderSource {
     fn id(&self) -> &'static str {
-        "qoder"
+        self.id
     }
     fn display_name(&self) -> &'static str {
-        "Qoder"
+        self.name
     }
     fn is_installed(&self) -> bool {
-        projects_dir().exists()
+        self.projects_dir().is_dir()
     }
     fn data_dir(&self) -> Option<PathBuf> {
-        Some(qoder_dir())
+        Some(self.root.clone())
     }
     fn watch_paths(&self) -> super::AgentWatchPaths {
         claude_family::watch_paths()
     }
     fn watch_locations(&self) -> Vec<(PathBuf, super::AgentWatchPaths)> {
-        let mut locations = vec![(qoder_dir(), self.watch_paths())];
-        if let Some(path) = desktop::database_path() {
-            if let Some(parent) = path.parent() {
-                locations.push((parent.to_path_buf(), super::AgentWatchPaths {
-                    root_files: vec!["main.sqlite", "main.sqlite-wal"],
-                    ..Default::default()
-                }));
-            }
+        let mut locations = vec![(self.root.clone(), self.watch_paths())];
+        if let Some(parent) = self.desktop_db.as_ref().and_then(|db| db.parent()) {
+            locations.push((parent.to_path_buf(), super::AgentWatchPaths {
+                root_files: vec!["main.sqlite", "main.sqlite-wal"],
+                ..Default::default()
+            }));
         }
         locations
     }
-    fn supports_fork(&self) -> bool {
-        true
+    fn resume_capabilities(&self) -> (bool, bool) {
+        let Some(cli) = self.cli() else { return (false, false) };
+        cli::resume_capabilities(&cli)
     }
     fn scan_catalog(
         &self,
         filter: crate::agents::CatalogFilter,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<super::Catalog, String> {
+        // 未安装的版本在合并目录中贡献零条记录；权限与其他读取错误仍交给目录诊断。
+        if self.projects_dir().metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(super::assemble_catalog(Vec::new()));
+        }
         load_catalog(
-            &qoder_dir(),
-            desktop::database_path().as_deref(),
+            &self.root,
+            self.desktop_db.as_deref(),
             filter.include_empty,
             cancelled,
         )
     }
     fn read_session(&self, project_dir: &str, session_id: &str) -> Result<SessionDetail, String> {
         load_session(
-            &qoder_dir(),
-            desktop::database_path().as_deref(),
+            &self.root,
+            self.desktop_db.as_deref(),
             project_dir,
             session_id,
         )
     }
     fn search_events(&self, meta: &super::SessionMeta) -> Result<Vec<serde_json::Value>, String> {
-        claude_family::search_events(&projects_dir(), &meta.project_dir, meta, OPTS)
+        claude_family::search_events(&self.projects_dir(), &meta.project_dir, meta, OPTS)
     }
     fn delete_sessions(
         &self,
@@ -125,21 +153,24 @@ impl AgentSource for QoderSource {
         preserve: &mut dyn PreserveUsage,
         outcome: &mut Outcome<'_>,
     ) -> Result<(), String> {
-        let base = projects_dir();
+        let base = self.projects_dir();
         super::deletion::trash(sessions, |session| {
             claude_family::trash_plan(&base, &session.project_dir, &session.session_id)
         }, preserve, outcome)
     }
     fn resume_command(&self, session_id: &str, fork: bool) -> Option<String> {
+        let cli = self.cli()?;
+        let (resume, can_fork) = cli::resume_capabilities(&cli);
+        if !resume || (fork && !can_fork) { return None }
         Some(format!(
             "{} --resume {}{}",
-            shell_quote(&resolve_qoder_bin()),
+            shell_quote(&cli.to_string_lossy()),
             shell_quote(session_id),
             if fork { " --fork-session" } else { "" }
         ))
     }
     fn config_spec(&self) -> Vec<ConfigFile> {
-        let dir = qoder_dir();
+        let dir = &self.root;
         vec![
             ConfigFile {
                 key: "settings.json".into(),
@@ -165,12 +196,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn same_project_and_id_are_isolated_by_edition() {
+        use crate::agents::{deletion::Unchanged, search};
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("Application Support");
+        let [international, cn] = editions_in(dir.path(), Some(&config));
+        let session = search::SessionRef { project_dir: "same-project".into(), session_id: "aaaa".into() };
+        assert!(cn.catalog(false).unwrap().warnings.is_empty());
+        for (source, title) in [(&cn, "CN title"), (&international, "International title")] {
+            let project = source.projects_dir().join(&session.project_dir);
+            fs::create_dir_all(&project).unwrap();
+            let message = serde_json::json!({"type":"user", "sessionId":"aaaa", "entrypoint":"cli",
+                "message":{"content":format!("Transcript for {title}")}});
+            fs::write(project.join("aaaa.jsonl"), message.to_string()).unwrap();
+            let db = source.desktop_db.as_ref().unwrap();
+            fs::create_dir_all(db.parent().unwrap()).unwrap();
+            let writer = rusqlite::Connection::open(db).unwrap();
+            writer.execute_batch("CREATE TABLE chat_sessions(session_id TEXT, title TEXT)").unwrap();
+            writer.execute("INSERT INTO chat_sessions VALUES ('aaaa', ?1)", [title]).unwrap();
+            let catalog = source.catalog(false).unwrap();
+            assert_eq!(catalog.sessions.len(), 1);
+            assert_eq!(catalog.sessions[0].title.as_deref(), Some(title));
+            search::register(source, &catalog);
+            assert!(source.config_spec().iter().all(|file| file.path.starts_with(&source.root)));
+            assert!(source.watch_locations().iter().any(|(path, spec)| path == db.parent().unwrap() && spec.root_files.contains(&"main.sqlite-wal")));
+        }
+        for (source, own, other) in [(&cn, "CN title", "International title"), (&international, "International title", "CN title")] {
+            let detail = source.read_session(&session.project_dir, &session.session_id).unwrap();
+            assert_eq!(detail.meta.title.as_deref(), Some(own));
+            let targets = std::slice::from_ref(&session);
+            assert_eq!(search::search(source, targets, own, search::start()).unwrap().hits.len(), 1);
+            assert!(search::search(source, targets, other, search::start()).unwrap().hits.is_empty());
+        }
+        // 在操作系统废纸篓之前拦截实际删除清单，测试仅移动临时夹具内的文件。
+        struct Capture(Vec<PathBuf>);
+        impl PreserveUsage for Capture {
+            fn save(&mut self, targets: &[PathBuf]) -> Result<Unchanged, String> {
+                self.0.extend_from_slice(targets);
+                Err("Captured fixture targets".into())
+            }
+        }
+        let mut capture = Capture(Vec::new());
+        let targets = std::slice::from_ref(&session);
+        let mut outcome = Outcome::new(targets, &|_| {});
+        cn.delete_sessions(targets, &mut capture, &mut outcome).unwrap();
+        assert_eq!(capture.0, [cn.projects_dir().join("same-project/aaaa.jsonl").canonicalize().unwrap()]);
+        fs::rename(&capture.0[0], dir.path().join("trashed-fixture")).unwrap();
+        assert!(cn.catalog(false).unwrap().sessions.is_empty());
+        assert_eq!(international.catalog(false).unwrap().sessions.len(), 1);
+    }
+
+    #[test]
+    fn cn_launcher_only_advertises_available_resume_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("qoderclicn");
+        for (help, status, expected) in [
+            ("--resume ID --fork-session", 0, (true, true)),
+            ("-r, --resume=ID", 0, (true, false)),
+            ("--resume-mode", 0, (false, false)),
+            ("CLI is not installed", 127, (false, false)),
+        ] {
+            std::fs::write(&launcher, format!("#!/bin/sh\necho '{help}'\nexit {status}\n")).unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(cli::resume_capabilities(&launcher), expected);
+        }
+    }
+
+    #[test]
     fn config_spec_lists_three_files_under_qoder_dir() {
         // settings.json / mcp.json / .models/default 均落在 ~/.qoder 下
-        let spec = QoderSource.config_spec();
+        let [international, _] = editions();
+        let spec = international.config_spec();
         let keys: Vec<&str> = spec.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["settings.json", "mcp.json", ".models/default"]);
-        let dir = qoder_dir();
+        let dir = international.root;
         assert_eq!(spec[0].path, dir.join("settings.json"));
         assert_eq!(spec[1].path, dir.join("mcp.json"));
         assert_eq!(spec[2].path, dir.join(".models").join("default"));

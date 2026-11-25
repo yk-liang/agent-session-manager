@@ -48,7 +48,7 @@ use std::{
 #[cfg(test)]
 use types::{RecordedFields, Tokens, UsageReport, UsageRow};
 
-pub const AGENTS: [&str; 6] = ["qoder", "claude", "codex", "opencode", "pi", "antigravity"];
+pub const AGENTS: [&str; 7] = ["qoder", "qoder-cn", "claude", "codex", "opencode", "pi", "antigravity"];
 
 #[cfg(test)]
 struct ReportSnapshot {
@@ -122,7 +122,7 @@ pub fn roots(agent: &str) -> Result<Vec<PathBuf>, String> {
         .ok_or("缺少数据目录")?;
     Ok(match agent {
         "claude" => crate::agents::claude::project_roots(),
-        "qoder" => vec![root.join("projects")],
+        "qoder" | "qoder-cn" => vec![root.join("projects")],
         "codex" => vec![
             root.join("sessions"),
             root.join("archived_sessions"),

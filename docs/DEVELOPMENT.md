@@ -6,7 +6,7 @@
 
 | Agent | 默认会话位置 |
 | --- | --- |
-| Qoder | `~/.qoder/projects/` |
+| Qoder / Qoder CN | `~/.qoder/projects/`、`~/.qoder-cn/projects/` |
 | Claude Code | `~/.claude/projects/`、`~/.config/claude/projects/` |
 | Codex | `~/.codex/sessions/`、`~/.codex/archived_sessions/` |
 | OpenCode | `~/.local/share/opencode/` |
@@ -147,9 +147,9 @@ Codex 压缩历史回归：`cd src-tauri && cargo test --offline --locked --lib 
 
 ### Qoder 元数据
 
-会话列表按会话 ID 从 `com.qoder.app.stable/main.sqlite` 补充桌面端标题。无法读取数据库时沿用日志标题。模型使用日志中最后一次有效运行配置的标识。
+会话列表合并两版记录。国际版从 `com.qoder.app.stable/main.sqlite`、CN 从 `com.qodercn.app.stable/main.sqlite` 按各自的会话 ID 补充桌面标题。无法读取数据库时沿用日志标题。模型使用日志中最后一次有效运行配置的标识。
 
-真实会话只读核验：在 `src-tauri/` 运行 `cargo run --release --offline --locked --example qoder_metadata -- '<会话ID>' '<预期会话名>' '<预期模型标识>'`。只输出所选会话的标题、模型标识和告警数；同时检查列表与详情一致。后两个参数可省略，指定的会话不存在、重复或与预期不符时必须失败。
+真实会话只读核验：在 `src-tauri/` 运行 `cargo run --release --offline --locked --example qoder_metadata -- '<会话ID>' '<预期会话名>' '<预期模型标识>'`。只输出所选会话的标题、模型标识和告警数；同时检查列表与详情一致。检查国内版时在会话 ID 前加 `--cn`。预期会话名和模型参数可省略。指定的会话不存在、重复或与预期不符时必须失败。
 
 删除前用量保存的回归：在 `src-tauri/` 运行 `cargo test --release --offline --locked --lib usage::deletion -- --test-threads=1`。覆盖主日志与嵌套子会话、最后一轮增量、重启后持久化、无关来源隔离、缓存保留、读取/账本失败只影响所在会话，以及保存期间或保存后日志变化时中止删除。
 

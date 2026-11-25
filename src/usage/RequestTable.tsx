@@ -79,9 +79,10 @@ export default memo(function RequestTable({ page, agents, expandedRequestId, onE
             const session = request.subagentId || event.session;
             const project = request.absoluteProjectPath ?? request.project;
             const client = formatClient(agentName, request.client, request.version);
-            const cachePercent = event.cacheReadRecorded && event.inputRecorded && !event.inputIncomplete && event.inputTokens > 0 &&
-              event.cacheReadTokens <= event.inputTokens && event.agent !== "qoder" ? (event.cacheReadTokens / event.inputTokens) * 100 : null;
-            const uncached = event.agent === "qoder" ? null : uncachedInputOf(event);
+            const qoder = event.agent === "qoder" || event.agent === "qoder-cn";
+            const cachePercent = !qoder && event.cacheReadRecorded && event.inputRecorded && !event.inputIncomplete && event.inputTokens > 0 &&
+              event.cacheReadTokens <= event.inputTokens ? (event.cacheReadTokens / event.inputTokens) * 100 : null;
+            const uncached = qoder ? null : uncachedInputOf(event);
             const write1h = Math.min(event.cacheWrite1hTokens ?? 0, event.cacheWriteTokens);
             const cost = eventCostDisplay(event);
             const result = <span className="status-tag request-result" data-tone={event.status === "success" ? "success" : "error"}>{REQUEST_OUTCOMES[event.status].label}</span>;

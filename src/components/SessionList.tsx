@@ -5,6 +5,7 @@ import { ChevronRight } from "lucide-react";
 import UiIcon from "./UiIcon";
 import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionKey, shortPath } from "../utils";
 import type { SessionListRow } from "../sessionTree";
+import { QODER_CN } from "../sessionSources";
 import ModelLabel from "./ModelLabel";
 import HighlightedText from "./HighlightedText";
 import SearchField from "./SearchField";
@@ -32,6 +33,8 @@ interface Props {
   onFilterChange: (filter: CatalogFilter) => void;
   batchMode: boolean;
   agent?: AgentInfo;
+  cnAgent?: AgentInfo;
+  showCnBadge: boolean;
   onRequestDelete: (session: SessionMeta) => void;
   onToggleArchive: (session: SessionMeta) => void;
   toast: (message: string, error?: boolean) => void;
@@ -72,6 +75,8 @@ export default function SessionList({
   onFilterChange,
   batchMode,
   agent,
+  cnAgent,
+  showCnBadge,
   onRequestDelete,
   onToggleArchive,
   toast,
@@ -200,6 +205,7 @@ export default function SessionList({
         <div className="session-card-list" style={{ height: rows.length ? list.getTotalSize() : undefined }}>
           {items.map(item => {
             const { session: s, key, depth, childCount, guides } = rows[item.index];
+            const rowAgent = s.sourceId === QODER_CN ? cnAgent : agent;
             const statsKnown = !s.statsPending || s.statsRetained;
             const isEmpty = statsKnown && isEmptySession(s);
             const hit = searchHits.get(key);
@@ -223,6 +229,7 @@ export default function SessionList({
                   {s.readError && <span className="status-tag" data-tone="error" title="打开会话以重试或查看诊断">正文读取失败</span>}
                   {isEmpty && <span className="status-tag" data-tone="info">空会话</span>}
                   {s.codex?.source === "exec" && <span className="status-tag" data-tone="success">exec</span>}
+                  {showCnBadge && s.sourceId === QODER_CN && <span className="status-tag session-source-tag" title="Qoder CN">CN</span>}
                   <ModelLabel model={s.model} badge />
                   <span className="session-card-stats">
                     {statsKnown && <span>{s.realUserCount + s.assistantTextCount} 条消息</span>}
@@ -284,7 +291,7 @@ export default function SessionList({
                       <button type="button" className="session-card-open" onClick={() => onSelect(s)} disabled={disabled}>
                         {body}
                       </button>
-                      {agent && <SessionActions agent={agent} session={s} onRequestDelete={onRequestDelete}
+                      {rowAgent && <SessionActions agent={rowAgent} session={s} onRequestDelete={onRequestDelete}
                         onToggleArchive={onToggleArchive} toast={toast} compact disabled={disabled} />}
                     </>
                   )}

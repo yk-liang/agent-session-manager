@@ -3,13 +3,9 @@ use crate::agents::SessionMeta;
 use rusqlite::{params_from_iter, Connection, OpenFlags};
 use std::{
     collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
-
-pub(super) fn database_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|root| root.join("com.qoder.app.stable/main.sqlite"))
-}
 
 pub(super) fn apply(path: Option<&Path>, sessions: &mut [SessionMeta], warnings: &mut Vec<String>) {
     let Some(path) = path else {

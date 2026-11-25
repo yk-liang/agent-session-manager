@@ -299,7 +299,7 @@ pub(super) fn read_at_with_pricer(
                 .map(|d| d.format("%Y-%m-%d").to_string())
                 .unwrap_or_default()
         };
-        let cache_input_available = agent != "qoder"
+        let cache_input_available = !matches!(agent.as_str(), "qoder" | "qoder-cn")
             && m.details.input_recorded
             && !m.details.input_incomplete
             && m.details.cache_read_recorded

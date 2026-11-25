@@ -218,7 +218,7 @@ impl PricingSnapshot {
             .cache_read_tokens
             .checked_add(tokens.cache_write_tokens)
             .ok_or(PricingIssue::UsageIncomplete)?;
-        if event.agent == "qoder" && cache_total > 0 {
+        if matches!(event.agent, "qoder" | "qoder-cn") && cache_total > 0 {
             return Err(PricingIssue::CacheAmbiguous);
         }
         // 账本中的总输入包含缓存读写。

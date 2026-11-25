@@ -4,11 +4,13 @@
 mod agents;
 
 fn main() {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args = std::env::args().skip(1).peekable();
+    let source_id = if args.next_if(|arg| arg == "--cn").is_some() { "qoder-cn" } else { "qoder" };
+    let args: Vec<_> = args.collect();
     let id = args
         .first()
-        .expect("qoder_metadata <session-id> [expected-title] [expected-model]");
-    let source = agents::find_source("qoder").unwrap();
+        .expect("qoder_metadata [--cn] <session-id> [expected-title] [expected-model]");
+    let source = agents::find_source(source_id).unwrap();
     let catalog = source.catalog(false).expect("Catalog read failed");
     let sessions: Vec<_> = catalog
         .sessions

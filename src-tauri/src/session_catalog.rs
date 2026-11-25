@@ -1,6 +1,6 @@
 use crate::agents::{self, check_catalog_cancelled, AgentSource, Catalog, CatalogFilter, CatalogRefinement};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +16,13 @@ pub struct Snapshot {
     catalog: Catalog,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     missing_project_paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum CatalogView {
+    Single(Snapshot),
+    Sources { revision: u64, sources: BTreeMap<&'static str, Snapshot> },
 }
 
 #[derive(Default)]
@@ -47,20 +54,39 @@ impl SessionCatalogs {
 
     pub fn load(
         &self,
-        source: &dyn AgentSource,
+        sources: Vec<Box<dyn AgentSource>>,
         filter: CatalogFilter,
         generation: u64,
         revision: Option<u64>,
-    ) -> Result<Option<Snapshot>, String> {
+    ) -> Result<Option<CatalogView>, String> {
         self.cancel(generation);
         let cancelled = || self.generation.load(Ordering::SeqCst) != generation;
-        let (catalog, refine) = source.prepare_catalog(filter, &cancelled)?;
-        let missing_paths = missing_project_paths(&catalog, &cancelled)?;
+        let mut prepared = Vec::new();
+        for source in sources {
+            let (catalog, refine) = source.prepare_catalog(filter, &cancelled)?;
+            let missing = missing_project_paths(&catalog, &cancelled)?;
+            prepared.push((source, catalog, refine, missing));
+        }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         check_catalog_cancelled(&cancelled)?;
-        let scope = (source.id(), filter);
-        state.refinement = refine.map(|refine| (generation, scope, refine));
-        Ok(state.publish(source, scope, catalog, missing_paths, revision))
+        state.refinement = None;
+        let mut scopes = Vec::new();
+        let mut latest = 0;
+        for (source, catalog, refine, missing) in prepared {
+            let scope = (source.id(), filter);
+            if let Some(refine) = refine {
+                state.refinement = Some((generation, scope, refine));
+            }
+            latest = latest.max(state.publish(source.as_ref(), scope, catalog, missing));
+            scopes.push(scope);
+        }
+        // 单调递增的全局 revision 可直接表示整组；正文搜索索引仍按物理来源登记。
+        if revision == Some(latest) { return Ok(None) }
+        if let [scope] = scopes.as_slice() {
+            return Ok(Some(CatalogView::Single(state.snapshots[scope].clone())));
+        }
+        let sources = scopes.into_iter().map(|scope| (scope.0, state.snapshots[&scope].clone())).collect();
+        Ok(Some(CatalogView::Sources { revision: latest, sources }))
     }
 
     pub fn refine(
@@ -87,7 +113,8 @@ impl SessionCatalogs {
         let missing_paths = missing_project_paths(&catalog, &cancelled)?;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         check_catalog_cancelled(&cancelled)?;
-        Ok(state.publish(source, scope, catalog, missing_paths, revision))
+        let latest = state.publish(source, scope, catalog, missing_paths);
+        Ok((revision != Some(latest)).then(|| state.snapshots[&scope].clone()))
     }
 }
 
@@ -128,8 +155,7 @@ impl State {
         scope: Scope,
         catalog: Catalog,
         missing_project_paths: Vec<String>,
-        known_revision: Option<u64>,
-    ) -> Option<Snapshot> {
+    ) -> u64 {
         let snapshot = match self.snapshots.entry(scope) {
             std::collections::hash_map::Entry::Occupied(entry)
                 if entry.get().catalog == catalog && entry.get().missing_project_paths == missing_project_paths =>
@@ -152,7 +178,7 @@ impl State {
             agents::search::register(source, &snapshot.catalog);
             self.registered.insert(scope.0, revision);
         }
-        (known_revision != Some(revision)).then(|| snapshot.clone())
+        revision
     }
 }
 
@@ -161,6 +187,41 @@ mod tests {
     use super::*;
     use crate::agents::{Project, SessionGroupHint};
     use std::fs;
+
+    #[test]
+    fn grouped_revision_changes_when_either_edition_gains_or_loses_a_session() {
+        let home = tempfile::tempdir().unwrap();
+        let state = SessionCatalogs::default();
+        let load = |revision| {
+            let editions = agents::qoder::editions_in(home.path(), None);
+            let sources = editions.into_iter().map(|edition| Box::new(edition) as Box<dyn AgentSource>).collect();
+            match state.load(sources, CatalogFilter::default(), 1, revision).unwrap()? {
+                CatalogView::Sources { revision, sources } => Some((revision, sources)),
+                _ => panic!("Expected an edition-scoped catalog"),
+            }
+        };
+        let write = |folder: &str| {
+            let project = home.path().join(folder).join("projects/project");
+            fs::create_dir_all(&project).unwrap();
+            let log = project.join("aaaa.jsonl");
+            fs::write(&log, r#"{"type":"user","entrypoint":"cli","message":{"content":"hello"}}"#).unwrap();
+            log
+        };
+        let cn = write(".qoder-cn");
+        let (first, only_cn) = load(None).unwrap();
+        assert!(only_cn["qoder"].catalog.sessions.is_empty());
+        assert!(only_cn["qoder"].catalog.warnings.is_empty());
+        assert_eq!(only_cn["qoder-cn"].catalog.sessions.len(), 1);
+        assert!(load(Some(first)).is_none());
+        write(".qoder");
+        let (second, both) = load(Some(first)).unwrap();
+        assert!(second > first);
+        assert!(both.values().all(|s| s.catalog.sessions.len() == 1));
+        fs::remove_file(cn).unwrap();
+        let (_, only_intl) = load(Some(second)).unwrap();
+        assert_eq!(only_intl["qoder"].catalog.sessions.len(), 1);
+        assert!(only_intl["qoder-cn"].catalog.sessions.is_empty());
+    }
 
     #[test]
     fn detects_missing_groups_and_rechecks_symlink_targets() {

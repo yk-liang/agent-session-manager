@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { mergeSourceCatalogs, sessionsBySource, sourceRef, sourceSession, type SourceCatalogs } from "./sessionSources";
 import type { TerminalApp, TerminalOptions, TerminalPreference } from "./terminal";
 import type {
   AgentInfo,
@@ -19,7 +20,7 @@ import type {
 
 export const listAgents = () => invoke<AgentInfo[]>("list_agents");
 export const countSessions = (agent: string, filter: CatalogFilter) =>
-  invoke<number | null>("count_sessions", { agent, ...filter });
+  invoke<number | null>("count_sessions", { agent, ...filter, groupEditions: agent === "qoder" });
 export const openDataDir = (agent: string) => invoke<void>("open_data_dir", { agent });
 
 export const usageSyncStatus = () => invoke<import("./usage/types").UsageSyncState>("usage_sync_status");
@@ -49,8 +50,10 @@ export const refreshReferencePrices = () =>
 export const searchReferencePrices = (query: string, limit = 30) =>
   invoke<import("./usage/types").ReferenceSearchItem[]>("search_reference_prices", { query, limit });
 
-export const catalog = (agent: string, filter: CatalogFilter, generation: number, revision?: number) =>
-  invoke<Catalog | null>("catalog", { agent, ...filter, generation, revision });
+export async function catalog(agent: string, filter: CatalogFilter, generation: number, revision?: number) {
+  const view = await invoke<Catalog | SourceCatalogs | null>("catalog", { agent, ...filter, generation, revision, groupEditions: agent === "qoder" });
+  return view && "sources" in view ? mergeSourceCatalogs(view) : view;
+}
 
 let catalogGeneration = Date.now();
 export const nextCatalogGeneration = () => ++catalogGeneration;
@@ -63,27 +66,54 @@ export const readToolPayload = (token: string) => invoke<import("./types").Conte
 export const watchSessions = (agent: string | null, generation: number) =>
   invoke<void>("watch_sessions", { agent, generation });
 
-export const readSession = (
-  agent: string,
-  projectDir: string,
-  sessionId: string,
-) => invoke<SessionDetail>("read_session", { agent, projectDir, sessionId, view: true });
+export async function readSession(agent: string, projectDir: string, sessionId: string) {
+  const detail = await invoke<SessionDetail>("read_session", { agent, projectDir, sessionId, view: true });
+  return { ...detail, meta: sourceSession(agent, detail.meta) };
+}
 
-export const searchConversations = (agent: string, query: string, sessions: SessionMeta[]) =>
-  invoke<ConversationSearchResult>("search_conversations", {
-    agent, query,
-    targets: sessions.map(({ projectDir, sessionId }) => ({ projectDir, sessionId })),
-  });
+const rawRefs = (sessions: SessionRef[]) => sessions.map(({ projectDir, sessionId }) => ({ projectDir, sessionId }));
+
+export async function searchConversations(view: string, query: string, sessions: SessionMeta[], signal: AbortSignal) {
+  const results: ConversationSearchResult = { hits: [], skipped: 0, cancelled: false };
+  for (const [agent, targets] of sessionsBySource(view, sessions)) {
+    // 后端一次只处理一个搜索。切换关键词后，旧请求不能再启动下一来源、取消新搜索。
+    if (signal.aborted) { results.cancelled = true; break; }
+    const result = await invoke<ConversationSearchResult>("search_conversations", { agent, query, targets: rawRefs(targets) });
+    if (result.cancelled) { results.cancelled = true; break; }
+    results.skipped += result.skipped;
+    for (const hit of result.hits) results.hits.push(sourceRef(agent, hit));
+  }
+  return results;
+}
 
 export const cancelConversationSearch = () => invoke<void>("cancel_conversation_search");
 
-/** 整批删除；每确定一个会话的结果，onProgress 收到已处理的会话数。 */
-export const deleteSessions = (agent: string, sessions: SessionRef[], onProgress: (settled: number) => void) =>
-  invoke<{ removed: SessionRef[]; failures: { session: SessionRef; error: string }[] }>("delete_sessions", {
-    agent,
-    sessions: sessions.map(({ projectDir, sessionId }) => ({ projectDir, sessionId })),
-    progress: new Channel<number>(onProgress),
-  });
+type DeleteResult = { removed: SessionRef[]; failures: { session: SessionRef; error: string }[] };
+
+/** 各来源分批持有用量账本写锁；即使下一批失败，也保留已完成来源的结果。 */
+export async function deleteSessions(view: string, sessions: SessionRef[], onProgress: (settled: number) => void) {
+  const result: DeleteResult = { removed: [], failures: [] };
+  let completed = 0;
+  for (const [agent, targets] of sessionsBySource(view, sessions)) {
+    const offset = completed;
+    let settled = false;
+    try {
+      const batch = await invoke<DeleteResult>("delete_sessions", {
+        agent, sessions: rawRefs(targets),
+        progress: new Channel<number>(count => { if (!settled) onProgress(offset + count); }),
+      });
+      for (const session of batch.removed) result.removed.push(sourceRef(agent, session));
+      for (const failure of batch.failures) result.failures.push({ ...failure, session: sourceRef(agent, failure.session) });
+    } catch (error) {
+      for (const session of targets) result.failures.push({ session, error: String(error) });
+    } finally {
+      settled = true;
+      completed += targets.length;
+      onProgress(completed);
+    }
+  }
+  return result;
+}
 
 export const setSessionArchived = (agent: string, session: SessionMeta, archived: boolean) =>
   invoke<{ changed: { session: SessionRef; archived: boolean }[]; error: string | null } | null>("set_session_archived",

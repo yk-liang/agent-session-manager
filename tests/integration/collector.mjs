@@ -12,7 +12,8 @@ assert.ok(!architecture || ['arm64','x86_64'].includes(architecture), 'Unsupport
 const collectorArgs = ['--usage-collector','--collector-directory'];
 const base = mkdtempSync(path.join(tmpdir(), 'asm-collector-'));
 const control = path.join(base, 'control'); mkdirSync(control);
-const roots = Object.fromEntries(['qoder','claude','codex','opencode','pi'].map(id => [id,[path.join(base,id,'logs')]]));
+const sourceIds = ['qoder','qoder-cn','claude','codex','opencode','pi'];
+const roots = Object.fromEntries(sourceIds.map(id => [id,[path.join(base,id,'logs')]]));
 const settings = {enabled:true,roots};
 const saveSettings = () => { writeFileSync(path.join(control,'next.json'),JSON.stringify(settings),{mode:0o600});renameSync(path.join(control,'next.json'),path.join(control,'settings.json')); };
 saveSettings();
@@ -25,7 +26,7 @@ const start = () => child = spawnCollector(['ignore','ignore','pipe']);
 const exited = p => new Promise((resolve,reject) => { const timer=setTimeout(()=>reject(Error('Collector did not exit')),5000); if(p.exitCode!==null){clearTimeout(timer);resolve(p.exitCode);return;}p.once('exit',code=>{clearTimeout(timer);resolve(code);}); });
 const until = async (check, timeout=5000) => { const end=performance.now()+timeout;while(performance.now()<end){try{if(await check())return;}catch{}await new Promise(r=>setTimeout(r,40));}throw Error('Collector assertion timed out'); };
 const observed = async () => JSON.parse((await exec('python3',['-c',`import sqlite3,json,sys
-c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True);print(json.dumps({a:[json.loads(r[0]) for r in c.execute('SELECT data FROM usage_request_events WHERE agent=?',(a,))] for a in ['qoder','claude','codex','opencode','pi']}))`,path.join(control,'ledger.sqlite3')])).stdout);
+c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True);print(json.dumps({a:[json.loads(r[0]) for r in c.execute('SELECT data FROM usage_request_events WHERE agent=?',(a,))] for a in sys.argv[2:]}))`,path.join(control,'ledger.sqlite3'),...sourceIds])).stdout);
 const cpuMillis = async pid => {const out=(await exec('ps',['-p',String(pid),'-o','time='])).stdout.trim();const t=out.split(':').map(Number);return t.length===2?(t[0]*60+t[1])*1000:(t[0]*3600+t[1]*60+t[2])*1000;};
 try {
  for(const id of ['claude','codex','opencode','pi'])mkdirSync(roots[id][0],{recursive:true});
@@ -35,7 +36,7 @@ try {
  await exec('python3',['-c',`import sqlite3,json,sys,time
 c=sqlite3.connect(sys.argv[1]);c.executescript('CREATE TABLE session(id TEXT PRIMARY KEY,time_created INTEGER);CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);');t=int(time.time()*1000);c.execute('INSERT INTO session VALUES (?,?)',('fixture',t-1));c.execute('INSERT INTO message VALUES (?,?,?,?)',('a','fixture',t,json.dumps({'role':'assistant','modelID':'fixture','time':{'created':t},'tokens':{'input':40,'output':4},'cost':2345})));c.commit()`,path.join(roots.opencode[0],'opencode.db')]);
  start();const initialPid=child.pid;
- await until(()=>Object.keys(JSON.parse(readFileSync(path.join(control,'status.json'),'utf8')).collectedAt).length===5);
+ await until(()=>Object.keys(JSON.parse(readFileSync(path.join(control,'status.json'),'utf8')).collectedAt).length===sourceIds.length);
  const initial=await observed();for(const id of ['claude','codex','opencode','pi'])assert.equal(initial[id].length,1,id);
  for(const id of ['opencode','pi']){
   const [event]=initial[id];
@@ -46,9 +47,16 @@ c=sqlite3.connect(sys.argv[1]);c.executescript('CREATE TABLE session(id TEXT PRI
  await until(async()=> (await observed()).claude.some(s=>s.inputTokens===11));
  console.log(JSON.stringify({check:'append_without_gui',latency_ms:Math.round(performance.now()-began)}));
  // A data root absent at startup must be watched as soon as it is created.
- mkdirSync(roots.qoder[0],{recursive:true});writeFileSync(path.join(roots.qoder[0],'session.jsonl'),family('msg_qoder',50));
- await until(async()=>(await observed()).qoder.length===1);
- console.log('PASS: all five adapters collect without a window, including a newly created Agent data root');
+ for (const [agent, input] of [['qoder',50],['qoder-cn',70]]) {
+  mkdirSync(roots[agent][0],{recursive:true});
+  writeFileSync(path.join(roots[agent][0],'session.jsonl'),family('msg_qoder',input));
+ }
+ await until(async()=>{
+  const events=await observed();
+  return events.qoder.length===1 && events.qoder[0].inputTokens===50
+    && events['qoder-cn'].length===1 && events['qoder-cn'][0].inputTokens===70;
+ });
+ console.log('PASS: both newly created Qoder roots collect identical message IDs independently');
  const duplicate=spawnCollector('ignore');
  assert.equal(await exited(duplicate),0);assert.equal(child.pid,initialPid);
  console.log('PASS: a second process cannot become another collector');

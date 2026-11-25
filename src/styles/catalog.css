@@ -331,6 +331,8 @@
   min-width: 0;
 }
 
+/* 来源标签需要接收悬停事件，同时允许点击冒泡到整张卡片。 */
+.session-source-tag { position: relative; z-index: 1; }
 .session-card-size { color: var(--text-muted); }
 
 /* 归档卡降低强调但保持可操作；角标在卡片右上角斜切，标题、时间与悬停操作避开它。 */

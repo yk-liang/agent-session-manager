@@ -3,6 +3,7 @@ export interface AgentInfo {
   displayName: string;
   installed: boolean;
   supportsFork: boolean;
+  supportsResume?: boolean;
   supportsArchive: boolean;
   supportsArchivedSessions: boolean;
   resumeEntrypoint?: string;
@@ -11,6 +12,8 @@ export interface AgentInfo {
 }
 
 export interface SessionRef {
+  /** 合并视图中指向另一物理来源，缺省沿用当前 Agent。 */
+  sourceId?: string;
   sessionId: string;
   projectDir: string;
 }
@@ -66,9 +69,7 @@ export interface SessionDeleteFailure {
   error: string;
 }
 
-export interface ConversationSearchHit {
-  sessionId: string;
-  projectDir: string;
+export interface ConversationSearchHit extends SessionRef {
   eventIndex: number;
   eventId: string | null;
   role: "user" | "assistant" | "agent";
@@ -86,6 +87,7 @@ export interface ConversationSearchTarget extends ConversationSearchHit {
 }
 
 export interface Project {
+  sourceId?: string;
   dirName: string;
   displayPath: string;
   sessionCount: number;
@@ -94,6 +96,8 @@ export interface Project {
 
 export interface Catalog {
   revision?: number;
+  /** 合并来源时用真实项目路径分组，避免某一版清空后切换选中的分组。 */
+  groupByProjectPath?: boolean;
   projects: Project[];
   sessions: SessionMeta[];
   warnings: string[];
@@ -102,9 +106,7 @@ export interface Catalog {
   missingProjectPaths?: string[];
 }
 
-export interface SessionGroupHint {
-  projectDir: string;
-  sessionId: string;
+export interface SessionGroupHint extends SessionRef {
   /** 展示项目根目录；null 表示独立自动工作区。源目录身份保持不变。 */
   root: string | null;
 }

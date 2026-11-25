@@ -25,14 +25,14 @@ export function useConversationSearch(
 
   useEffect(() => {
     if (!enabled || !agent || !context.query || sessions.length === 0) return;
-    let cancelled = false;
+    const abort = new AbortController();
     let started = false;
     const timer = window.setTimeout(() => {
       started = true;
       void api
-        .searchConversations(agent, context.query, sessions)
+        .searchConversations(agent, context.query, sessions, abort.signal)
         .then((result) => {
-          if (!cancelled)
+          if (!abort.signal.aborted)
             setState({
               context,
               hits: result.cancelled ? [] : result.hits,
@@ -42,7 +42,7 @@ export function useConversationSearch(
             });
         })
         .catch((error) => {
-          if (!cancelled)
+          if (!abort.signal.aborted)
             setState({
               context,
               hits: [],
@@ -53,7 +53,7 @@ export function useConversationSearch(
         });
     }, 250);
     return () => {
-      cancelled = true;
+      abort.abort();
       window.clearTimeout(timer);
       if (started) void api.cancelConversationSearch().catch(() => {});
     };

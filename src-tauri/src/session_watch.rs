@@ -213,9 +213,9 @@ impl SessionWatcher {
     ) -> Result<(), String> {
         let spec = agent
             .map(|agent| {
-                let source = crate::agents::find_source(&agent)?;
-                let mut members: Vec<_> = source.watch_locations().into_iter()
-                    .map(|(root, paths)| WatchSpec::from_paths(source.id(), root, paths))
+                let mut members: Vec<_> = crate::agents::session_sources(&agent, true)?.into_iter()
+                    .flat_map(|source| source.watch_locations())
+                    .map(|(root, paths)| WatchSpec::from_paths(&agent, root, paths))
                     .collect();
                 Ok::<_, String>(match members.len() {
                     0 => None,

@@ -253,6 +253,7 @@ pub struct AgentInfo {
     pub display_name: String,
     pub installed: bool,
     pub supports_fork: bool,
+    pub supports_resume: bool,
     pub supports_archive: bool,
     pub supports_archived_sessions: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -307,8 +308,9 @@ pub trait AgentSource: Send + Sync {
     fn display_name(&self) -> &'static str;
     /// 本机是否存在该 Agent 的数据目录
     fn is_installed(&self) -> bool;
-    fn supports_fork(&self) -> bool {
-        false
+    /// 当前安装可用的（恢复、分叉）操作。桌面记录可读时，独立 CLI 仍可能缺失。
+    fn resume_capabilities(&self) -> (bool, bool) {
+        (true, false)
     }
     fn supports_archive(&self) -> bool {
         false
@@ -391,8 +393,10 @@ pub trait AgentSource: Send + Sync {
 }
 
 pub fn all_sources() -> Vec<Box<dyn AgentSource>> {
+    let [qoder, cn] = qoder::editions();
     vec![
-        Box::new(qoder::QoderSource),
+        Box::new(qoder),
+        Box::new(cn),
         Box::new(claude::ClaudeSource),
         Box::new(codex::CodexSource),
         Box::new(opencode::OpenCodeSource),
@@ -406,6 +410,14 @@ pub fn find_source(id: &str) -> Result<Box<dyn AgentSource>, String> {
         .into_iter()
         .find(|s| s.id() == id)
         .ok_or_else(|| format!("未知 Agent：{id}"))
+}
+
+/// 会话视图聚合两个 Qoder 来源。配置、用量和对单条会话的操作使用 find_source 精确定位。
+pub fn session_sources(id: &str, group_editions: bool) -> Result<Vec<Box<dyn AgentSource>>, String> {
+    if group_editions && id == "qoder" {
+        return Ok(qoder::editions().into_iter().map(|edition| Box::new(edition) as Box<dyn AgentSource>).collect());
+    }
+    Ok(vec![find_source(id)?])
 }
 
 /// 只接受 Agent 身份，由同一个 Adapter 解析数据根，避免前端传任意打开路径。
@@ -445,16 +457,20 @@ pub fn read_tool_payload(token: &str) -> Result<serde_json::Value, String> {
 pub fn list_agents() -> Vec<AgentInfo> {
     all_sources()
         .iter()
-        .map(|s| AgentInfo {
-            id: s.id().to_string(),
-            display_name: s.display_name().to_string(),
-            installed: s.is_installed(),
-            supports_fork: s.supports_fork(),
-            supports_archive: s.supports_archive(),
-            supports_archived_sessions: s.supports_archived_sessions(),
-            resume_entrypoint: s.resume_entrypoint(),
-            data_dir: s.data_dir().map(|p| p.to_string_lossy().to_string()),
-            delete_policy: s.delete_policy(),
+        .map(|s| {
+            let (supports_resume, supports_fork) = s.resume_capabilities();
+            AgentInfo {
+                id: s.id().to_string(),
+                display_name: s.display_name().to_string(),
+                installed: s.is_installed(),
+                supports_fork,
+                supports_resume,
+                supports_archive: s.supports_archive(),
+                supports_archived_sessions: s.supports_archived_sessions(),
+                resume_entrypoint: s.resume_entrypoint(),
+                data_dir: s.data_dir().map(|p| p.to_string_lossy().to_string()),
+                delete_policy: s.delete_policy(),
+            }
         })
         .collect()
 }

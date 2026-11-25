@@ -10,8 +10,12 @@ export function formatClient(agentName: string, client?: string | null, version?
   return { name, version: release, label: release ? `${name} ${release}` : name };
 }
 
+export function sourceProjectKey(projectDir: string, sourceId?: string): string {
+  return JSON.stringify(sourceId ? [sourceId, projectDir] : [projectDir]);
+}
+
 export function sessionKey(session: SessionRef): string {
-  return JSON.stringify([session.projectDir, session.sessionId]);
+  return JSON.stringify(session.sourceId ? [session.sourceId, session.projectDir, session.sessionId] : [session.projectDir, session.sessionId]);
 }
 
 export function displaySessionId(session: SessionMeta): string {

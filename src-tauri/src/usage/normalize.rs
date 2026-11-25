@@ -60,7 +60,7 @@ pub(super) fn unique(agent: &str, samples: impl IntoIterator<Item = Sample>) -> 
                     request.merge(&s.request);
                 }
             }
-            let preferred = if matches!(agent, "claude" | "qoder") {
+            let preferred = if matches!(agent, "claude" | "qoder" | "qoder-cn") {
                 let rank = |sample: &Sample| {
                     (
                         !sample.replayed,
@@ -77,7 +77,7 @@ pub(super) fn unique(agent: &str, samples: impl IntoIterator<Item = Sample>) -> 
             if preferred {
                 std::mem::swap(old, &mut s);
             }
-            if matches!(agent, "claude" | "qoder") && s.model == old.model {
+            if matches!(agent, "claude" | "qoder" | "qoder-cn") && s.model == old.model {
                 old.tokens.refine_prompt(&s.tokens, agent == "claude");
             }
             old.copy_fingerprint = copy_fingerprint;
@@ -99,7 +99,7 @@ pub(super) fn physical_id(path: &Path) -> String {
 }
 
 pub(super) fn canonical_key<'a>(agent: &str, key: &'a str) -> std::borrow::Cow<'a, str> {
-    if matches!(agent, "claude" | "qoder") {
+    if matches!(agent, "claude" | "qoder" | "qoder-cn") {
         if let Some((prefix, id)) = key.rsplit_once(':') {
             if (prefix.starts_with("session:") || prefix.starts_with("request:"))
                 && (id.starts_with("resp_") || super::claude::is_global_message_id(id))

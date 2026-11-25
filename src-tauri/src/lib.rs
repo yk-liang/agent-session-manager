@@ -11,7 +11,7 @@ pub fn run_usage_collector_if_requested() -> Option<i32> {
 use agents::profiles::workspace::{ChangeKind, ChangePreview, Validation, Workspace};
 use agents::profiles::{CurrentConfig, ProfileSummary};
 use agents::{AgentInfo, CatalogFilter, SessionDetail};
-use session_catalog::{SessionCatalogs, Snapshot};
+use session_catalog::{CatalogView, SessionCatalogs, Snapshot};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use tauri::{Emitter, Manager};
 
@@ -120,15 +120,17 @@ async fn count_sessions(
     agent: String,
     include_empty: bool,
     include_archived: bool,
+    group_editions: Option<bool>,
 ) -> Result<Option<usize>, String> {
     run_backend(move || {
-        let source = agents::find_source(&agent)?;
-        let filter = CatalogFilter {
-            include_empty,
-            include_archived: include_archived && source.supports_archived_sessions(),
-        };
-        let catalog = source.scan_catalog(filter, &|| false)?;
-        Ok(catalog.warnings.is_empty().then_some(catalog.sessions.len()))
+        let mut count = 0;
+        for source in agents::session_sources(&agent, group_editions.unwrap_or(false))? {
+            let filter = CatalogFilter { include_empty, include_archived: include_archived && source.supports_archived_sessions() };
+            let catalog = source.scan_catalog(filter, &|| false)?;
+            if !catalog.warnings.is_empty() { return Ok(None) }
+            count += catalog.sessions.len();
+        }
+        Ok(Some(count))
     })
     .await
 }
@@ -276,11 +278,12 @@ async fn catalog(
     include_archived: Option<bool>,
     generation: u64,
     revision: Option<u64>,
-) -> Result<Option<Snapshot>, String> {
+    group_editions: Option<bool>,
+) -> Result<Option<CatalogView>, String> {
     let state = state.inner().clone();
     run_backend(move || {
         state.load(
-            agents::find_source(&agent)?.as_ref(),
+            agents::session_sources(&agent, group_editions.unwrap_or(false))?,
             CatalogFilter {
                 include_empty,
                 include_archived: include_archived.unwrap_or(false),

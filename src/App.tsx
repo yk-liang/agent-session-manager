@@ -21,6 +21,7 @@ import * as api from "./api";
 import { displaySessionId, isEmptySession, sessionKey } from "./utils";
 import { useConversationSearch } from "./useConversationSearch";
 import { catalogGroups } from "./sessionGroups";
+import { QODER_CN, sessionAgentId, sessionAgents } from "./sessionSources";
 import { useSessionCatalog, useSessionCounts } from "./useSessionCatalog";
 import { catalogFilterFor, DEFAULT_CATALOG_FILTER } from "./catalogCache";
 import { useUiPreference } from "./useUiPreference";
@@ -134,8 +135,14 @@ export default function App() {
     return () => { active = false; };
   }, [showToast]);
 
-  const availableAgents = agents.filter((agent) => agent.installed);
-  const currentAgent = availableAgents.find((agent) => agent.id === preferredAgents.local) ?? availableAgents[0];
+  const availableAgents = useMemo(() => agents.filter(agent => agent.installed), [agents]);
+  const sessionOptions = useMemo(() => sessionAgents(availableAgents), [availableAgents]);
+  const physicalAgent = availableAgents.find(agent => agent.id === preferredAgents.local) ?? availableAgents[0];
+  const currentAgent = tab === "sessions" && physicalAgent
+    ? sessionOptions.find(agent => agent.id === sessionAgentId(physicalAgent.id)) : physicalAgent;
+  const cnAgent = agents.find(agent => agent.id === QODER_CN);
+  const detailAgent = detail?.meta.sourceId === QODER_CN ? cnAgent : currentAgent;
+  const directoryAgent = tab === "sessions" && detail ? detailAgent : physicalAgent;
   const selectedAgent = currentAgent?.id ?? null;
   const usageAgent = availableAgents.some(agent => agent.id === preferredAgents.usage) ? preferredAgents.usage : "all";
   const supportsArchivedSessions = currentAgent?.supportsArchivedSessions;
@@ -151,7 +158,7 @@ export default function App() {
   const { cache: catalogCache, catalog, loading, refreshing, error: catalogError, refresh: refreshCatalog } = useSessionCatalog(
     currentAgent, catalogFilter, tab === "sessions", sessionActionsBusy || batchMode, onWatchError,
   );
-  const sessionCounts = useSessionCounts(availableAgents, filter, catalogCache, selectedAgent, catalogFilter);
+  const sessionCounts = useSessionCounts(sessionOptions, filter, catalogCache, selectedAgent, catalogFilter);
   const [requestCounts, setRequestCounts] = useState<ReadonlyMap<string, number | null>>(() => new Map());
   const catalogWarnings = catalog.warnings;
   const batchBusy = loading || refreshing;
@@ -174,6 +181,9 @@ export default function App() {
       clearBatchSelection();
       setBatchMode(false);
       if (tab === "usage") setRequestCounts(new Map());
+      if (tab === "sessions" && next === "config" && selectedAgent === "qoder" && detailAgent && detail) {
+        setPreferredAgents(current => ({ ...current, local: detailAgent.id }));
+      }
       setTab(next);
     }, "切换标签页");
   };
@@ -186,15 +196,15 @@ export default function App() {
 
   const selectAgent = (id: string) => {
     if (sessionActionsBusy || mutationRunning.current || id === (tab === "usage" ? usageAgent : selectedAgent)) return;
-    const available = availableAgents.some(agent => agent.id === id);
-    if (!available && !(tab === "usage" && id === "all")) return;
+    const source = availableAgents.find(agent => (tab === "sessions" ? sessionAgentId(agent.id) : agent.id) === id);
+    if (!source && !(tab === "usage" && id === "all")) return;
     protectConfig(() => {
-      if (available && id !== selectedAgent) {
+      if (source && id !== selectedAgent) {
         selectSessionScope(null);
         setExpandedSessions(new Set());
         setRequestReveal(DEFAULT_CATALOG_FILTER);
       }
-      setPreferredAgents(current => ({ local: available ? id : current.local, usage: id }));
+      setPreferredAgents(current => ({ local: source?.id ?? current.local, usage: source?.id ?? id }));
     }, "切换 Agent");
   };
 
@@ -203,7 +213,7 @@ export default function App() {
     selectSessionScope(dirName);
   };
 
-  const { groups: sidebarGroups, byGroup, hints: groupHints, projectlessKeys: hiddenPathKeys, tree } = catalogGroups(catalog);
+  const { groups: sidebarGroups, byGroup, hints: groupHints, projectlessKeys: hiddenPathKeys, tree, mixedQoder } = catalogGroups(catalog);
   const scopedSessions = selectedProject === null ? catalog.sessions : byGroup.get(selectedProject) ?? NO_SESSIONS;
   useEffect(() => {
     if (tab !== "sessions" || loading || sessionActionsBusy || selectedProject === null || sidebarGroups.some((group) => group.dirName === selectedProject)) return;
@@ -322,7 +332,7 @@ export default function App() {
       }));
     }
     try {
-      const d = await api.readSession(agentId, s.projectDir, s.sessionId);
+      const d = await api.readSession(s.sourceId ?? agentId, s.projectDir, s.sessionId);
       if (generation !== detailRequestGeneration.current) return;
       catalogCache.setReadError(agentId, s, null);
       if (refresh) {
@@ -363,7 +373,8 @@ export default function App() {
 
     try {
       const scope = catalogFilterFor({ includeEmpty: true, includeArchived: true }, agent.supportsArchivedSessions);
-      const source = await catalogCache.load(agent.id, scope, api.nextCatalogGeneration());
+      const view = sessionAgentId(agent.id);
+      const source = await catalogCache.load(view, scope, api.nextCatalogGeneration());
       if (signal.aborted) return;
       const session = findRequestSession(source, event);
       if (!session) {
@@ -377,7 +388,7 @@ export default function App() {
       if (session.subagent) setRevealKey(sessionKey(session));
       setPreferredAgents(current => ({ ...current, local: agent.id }));
       changeTab("sessions");
-      void loadSession(agent.id, session);
+      void loadSession(view, session);
     } catch (error) {
       if (!signal.aborted) showToast(`无法查找关联会话：${String(error)}`, true);
     }
@@ -517,7 +528,7 @@ export default function App() {
   return <TerminalActionsProvider blocked={sessionActionsBusy || configActivity.busy} toast={showToast}>
     <div className="app" inert={batchDeleteProgress !== null}>
       <header className="topbar">
-        <AgentSwitcher agents={availableAgents} value={tab === "usage" ? usageAgent : selectedAgent} allowAll={tab === "usage"}
+        <AgentSwitcher agents={tab === "sessions" ? sessionOptions : availableAgents} value={tab === "usage" ? usageAgent : selectedAgent} allowAll={tab === "usage"}
           counts={tab === "usage" ? requestCounts : tab === "sessions" ? sessionCounts.counts : undefined}
           onOpen={tab === "sessions" ? sessionCounts.refresh : undefined}
           disabled={sessionActionsBusy || (tab === "config" && configActivity.busy)} onChange={selectAgent} />
@@ -533,14 +544,14 @@ export default function App() {
           <button type="button" className="btn-ghost" aria-current={tab === "usage" ? "page" : undefined} onClick={() => changeTab("usage")} disabled={sessionActionsBusy}>用量</button>
         </nav>
         <div className="topbar-actions">
-          {tab !== "usage" && currentAgent?.dataDir && (
+          {tab !== "usage" && directoryAgent?.dataDir && (
             <button
               type="button"
               className="button-with-icon"
               onClick={() =>
-                api.openDataDir(currentAgent.id).catch((e) => showToast(`无法打开数据目录：${e}`, true))
+                api.openDataDir(directoryAgent.id).catch((e) => showToast(`无法打开数据目录：${e}`, true))
               }
-              title={`在访达中打开 ${currentAgent.displayName} 数据目录`}
+              title={`在访达中打开 ${directoryAgent.displayName} 数据目录`}
             >
               <UiIcon icon={FolderOpen} />打开数据目录
             </button>
@@ -575,6 +586,8 @@ export default function App() {
             onFilterChange={changeFilter}
             batchMode={batchMode}
             agent={currentAgent}
+            cnAgent={cnAgent}
+            showCnBadge={mixedQoder}
             onRequestDelete={requestSessionDelete}
             onToggleArchive={toggleSessionArchive}
             toast={showToast}
@@ -599,11 +612,11 @@ export default function App() {
             displayRoots={groupHints}
           />}
         >
-          {selectedDetail && currentAgent && loadedSession ? (
+          {selectedDetail && detailAgent && loadedSession ? (
             <SessionDetailView
               detail={selectedDetail}
               reading={loadedSession.reading}
-              agent={currentAgent}
+              agent={detailAgent}
               onRequestDelete={requestSessionDelete}
               onToggleArchive={toggleSessionArchive}
               onOpenParent={parent ? openParentSession : undefined}

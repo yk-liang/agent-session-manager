@@ -18,7 +18,7 @@ interface Props {
 
 export default function SessionActions({ agent, session, onRequestDelete, onToggleArchive, toast, compact = false, disabled }: Props) {
   const resume = useResumeInTerminal();
-  const canResume = !session.archived && session.hasTranscript && !session.subagent && (session.codex?.canResume ?? true)
+  const canResume = agent.supportsResume !== false && !session.archived && session.hasTranscript && !session.subagent && (session.codex?.canResume ?? true)
     && (!agent.resumeEntrypoint || session.entrypoint === agent.resumeEntrypoint);
   const canDelete = agent.deletePolicy !== "readOnly";
   if (!canResume && !canDelete && !agent.supportsArchive) return null;

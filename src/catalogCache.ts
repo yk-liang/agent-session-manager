@@ -1,5 +1,5 @@
 import type { Catalog, CatalogFilter, Project, SessionMeta, SessionRef } from "./types";
-import { compareTimestamps, isEmptySession, sessionKey } from "./utils.ts";
+import { compareTimestamps, isEmptySession, sessionKey, sourceProjectKey } from "./utils.ts";
 
 export const EMPTY_CATALOG: Catalog = { projects: [], sessions: [], warnings: [] };
 export const DEFAULT_CATALOG_FILTER: CatalogFilter = { includeEmpty: false, includeArchived: false };
@@ -16,18 +16,20 @@ const matchesFilter = (session: SessionMeta, filter: CatalogFilter) =>
   && (filter.includeEmpty || !isEmptySession(session) || session.statsPending);
 
 function withSessions(catalog: Catalog, sessions: SessionMeta[], previous?: Catalog): Catalog {
-  const paths = new Map(previous?.projects.map(project => [project.dirName, project.displayPath]));
-  for (const project of catalog.projects) paths.set(project.dirName, project.displayPath);
+  const paths = new Map(previous?.projects.map(project => [sourceProjectKey(project.dirName, project.sourceId), project.displayPath]));
+  for (const project of catalog.projects) paths.set(sourceProjectKey(project.dirName, project.sourceId), project.displayPath);
   const groups = new Map<string, Project>();
   for (const session of sessions) {
-    const group = groups.get(session.projectDir);
+    const key = sourceProjectKey(session.projectDir, session.sourceId);
+    const group = groups.get(key);
     if (group) {
       group.sessionCount++;
       if (compareTimestamps(session.lastTs, group.lastActivity) > 0) group.lastActivity = session.lastTs;
     } else {
-      groups.set(session.projectDir, {
+      groups.set(key, {
+        sourceId: session.sourceId,
         dirName: session.projectDir,
-        displayPath: paths.get(session.projectDir) ?? session.cwd ?? session.projectDir,
+        displayPath: paths.get(key) ?? session.cwd ?? session.projectDir,
         sessionCount: 1,
         lastActivity: session.lastTs,
       });

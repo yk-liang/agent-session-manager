@@ -701,8 +701,8 @@ impl AgentSource for OpenCodeSource {
             ..Default::default()
         }
     }
-    fn supports_fork(&self) -> bool {
-        true
+    fn resume_capabilities(&self) -> (bool, bool) {
+        (true, true)
     }
     fn supports_archived_sessions(&self) -> bool {
         true

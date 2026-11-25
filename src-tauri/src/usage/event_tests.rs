@@ -154,6 +154,30 @@ fn start(id: &str, time: i64) -> Value {
 }
 
 #[test]
+fn qoder_editions_keep_identical_request_ids_and_ledger_history_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ledger.sqlite");
+    let mut store = Store::open_with_ledger(None, Some(&ledger));
+    for (agent, output) in [("qoder", 10), ("qoder-cn", 30)] {
+        let root = dir.path().join(agent);
+        let file = root.join("project/aaaa.jsonl");
+        write(&file, &[claude("shared", 1_790_000_000_000, output, true)]);
+        scan(agent, &root, &mut store);
+        scan(agent, &root, &mut store);
+        fs::remove_file(file).unwrap();
+    }
+    drop(store);
+    let mut reopened = Store::open_with_ledger(None, Some(&ledger));
+    let rows = page(&mut reopened, EventQuery::default()).events;
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].id, rows[1].id);
+    for (agent, output) in [("qoder", 10), ("qoder-cn", 30)] {
+        let row = rows.iter().find(|row| row.agent == agent).unwrap();
+        assert_eq!((row.tokens.input_tokens, row.tokens.output_tokens), (100, output));
+    }
+}
+
+#[test]
 fn request_events_refine_survive_session_deletion_and_can_be_cleaned() {
     let dir = tempfile::tempdir().unwrap();
     let logs = dir.path().join("logs");

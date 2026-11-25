@@ -54,6 +54,8 @@ pub(super) enum Source<'a> {
 impl<'a> Source<'a> {
     pub(super) fn for_agent(agent: &'a str) -> Self {
         match agent {
+            // 两版共享 JSONL 的计量口径；账本仍使用调用方传入的真实来源 ID。
+            "qoder-cn" => Self::JsonLines("qoder"),
             "opencode" => Self::OpenCode,
             "antigravity" => Self::Antigravity,
             _ => Self::JsonLines(agent),
