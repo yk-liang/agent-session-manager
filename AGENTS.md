@@ -3,7 +3,8 @@
 ## Commits and Release Notes
 
 - **Commit messages:** Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Every commit you create must start with a type, using `<type>: <summary>` or `<type>(<scope>): <summary>`. Use `feat` for new features, `fix` for bug fixes, and a fitting type such as `chore`, `docs`, `refactor`, or `test` for other changes.
-- **Release notes:** Include only user-facing new features and bug fixes. Keep test results, platform checks, packaging verification, and checksum reports in internal records, not in the release notes. Keep installation instructions in the README.
+- **Release-note scope:** Review both `git log <previous>..<target>` and `git diff <previous> <target>`, from the previous official release tag to the exact commit being released. Include merged work from all contributors, not just local changes or recent commits. Before publishing, check that every user-facing feature, improvement, and bug fix in the final release is covered; group related changes by what users can do or see.
+- **Release-note contents:** Keep internal refactors, test results, platform checks, packaging verification, and checksum reports in internal records. Keep installation instructions in the README.
 
 ## Data Versioning
 
