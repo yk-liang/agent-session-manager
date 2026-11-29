@@ -1,10 +1,16 @@
 # Repository Conventions
 
-## Commits and Release Notes
+## Commit Messages
 
-- **Commit messages:** Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/). Every commit you create must start with a type, using `<type>: <summary>` or `<type>(<scope>): <summary>`. Use `feat` for new features, `fix` for bug fixes, and a fitting type such as `chore`, `docs`, `refactor`, or `test` for other changes.
-- **Release-note scope:** Review both `git log <previous>..<target>` and `git diff <previous> <target>`, from the previous official release tag to the exact commit being released. Include merged work from all contributors, not just local changes or recent commits. Before publishing, check that every user-facing feature, improvement, and bug fix in the final release is covered; group related changes by what users can do or see.
-- **Release-note contents:** Keep internal refactors, test results, platform checks, packaging verification, and checksum reports in internal records. Keep installation instructions in the README.
+- Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `<type>: <summary>` or `<type>(<scope>): <summary>`. Use concise English and start the summary with an imperative verb. Include a scope only when it clearly identifies the affected module.
+- Use `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `build`, `ci`, or `chore`. Keep each commit focused on one logical change.
+- Omit the body only if the subject fully explains a small, narrowly scoped change. Otherwise, leave a blank line and explain why the change is needed, how it works, and what behavior changes. Wrap the body at about 72 columns.
+- Describe the final change, not the development process or implementation history.
+
+## Release Notes
+
+- **Scope:** Review both `git log <previous>..<target>` and `git diff <previous> <target>`, from the previous official release tag to the exact commit being released. Include merged work from all contributors, not just local changes or recent commits. Before publishing, check that every user-facing feature, improvement, and bug fix in the final release is covered; group related changes by what users can do or see.
+- **Contents:** Keep internal refactors, test results, platform checks, packaging verification, and checksum reports in internal records. Keep installation instructions in the README.
 
 ## Data Versioning
 
