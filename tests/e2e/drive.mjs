@@ -663,7 +663,7 @@ assert.ok(await page.locator(".session-list-filters input").first().isDisabled()
 assert.ok(await page.locator(".tabs button", { hasText: "配置" }).isDisabled());
 const agentDuringDelete = page.locator('[aria-label="当前 Agent"]');
 assert.ok(await agentDuringDelete.isDisabled());
-assert.ok(await page.locator(".sidebar-projects-header button").isDisabled());
+assert.ok(await page.locator(".sidebar-projects-header .project-item").isDisabled());
 assert.ok(await page.locator(".session-card input").first().isDisabled());
 await agentDuringDelete.evaluate(button => {
   button.dispatchEvent(new MouseEvent("click", { bubbles: true }));

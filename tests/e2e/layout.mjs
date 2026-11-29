@@ -79,6 +79,43 @@ try {
   await checkBounds();
   pass("both dividers resize actual panels without replacing the open conversation");
 
+  const project = page.locator(".sidebar-project-list .project-item").first();
+  await project.click();
+  await page.locator(".session-card").click();
+  await prompt.waitFor();
+  const beforeCollapse = await sizes();
+  const beforeCollapsePrefs = await saved();
+  const collapseSidebar = page.getByRole("button", { name: "收起项目列表", exact: true });
+  const expandSidebar = page.getByRole("button", { name: "展开项目列表", exact: true });
+  await collapseSidebar.press("Space");
+  await expectSizes(44, 440);
+  assert.equal(await expandSidebar.getAttribute("aria-expanded"), "false");
+  assert.equal(await expandSidebar.evaluate(el => document.activeElement === el), true);
+  assert.equal(await project.isVisible(), false);
+  assert.equal(await page.getByRole("button", { name: /全部会话/ }).count(), 0);
+  assert.equal(await sidebarDivider.count(), 0);
+  assert.equal(await page.locator(".session-card").count(), 1);
+  assert.ok(await prompt.isVisible());
+  assert.ok((await sizes())["detail-pane"] > beforeCollapse["detail-pane"]);
+  assert.equal(await saved(), beforeCollapsePrefs);
+
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.locator('[aria-label="调整会话列表宽度"][aria-valuemax="548"]').waitFor();
+  await drag(listDivider, 1000);
+  await expectSizes(44, 548);
+  assert.equal((await sizes())["detail-pane"], 360);
+  await drag(listDivider, -108);
+  await expectSizes(44, 440);
+  assert.equal(await saved(), beforeCollapsePrefs, "resizing the session list must keep the expanded project width");
+  await page.setViewportSize({ width: 1600, height: 800 });
+  await expandSidebar.click();
+  await expectSizes(300, 440);
+  assert.equal(await collapseSidebar.getAttribute("aria-expanded"), "true");
+  assert.equal(await project.evaluate(el => el.classList.contains("active")), true);
+  assert.ok(await sidebarDivider.isVisible());
+  assert.ok(await prompt.isVisible());
+  pass("collapsing projects frees space without losing selection or the saved width");
+
   await page.reload();
   await page.locator(".session-card").first().waitFor();
   await expectSizes(300, 440);

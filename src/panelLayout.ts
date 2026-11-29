@@ -4,8 +4,14 @@ export type PanelWidths = Record<Panel, number>;
 export const DEFAULT_WIDTHS: PanelWidths = { sidebar: 220, sessions: 320 };
 export const MIN_WIDTHS = { sidebar: 180, sessions: 260, detail: 360 };
 export const DIVIDER_WIDTH = 8;
+const COLLAPSED_SIDEBAR_WIDTH = 44;
 
-export function fitPanelWidths(preferred: PanelWidths, width: number, hasSessions: boolean): PanelWidths {
+export function fitPanelWidths(preferred: PanelWidths, width: number, hasSessions: boolean, sidebarCollapsed: boolean): PanelWidths {
+  if (sidebarCollapsed) {
+    const widths = { ...preferred, sidebar: COLLAPSED_SIDEBAR_WIDTH };
+    if (width && hasSessions) widths.sessions = Math.min(widths.sessions, maxPanelWidth("sessions", widths, width, hasSessions, true));
+    return widths;
+  }
   if (width === 0) return preferred;
   const available = width - DIVIDER_WIDTH * (hasSessions ? 2 : 1) - MIN_WIDTHS.detail;
   if (!hasSessions) {
@@ -24,11 +30,12 @@ export function fitPanelWidths(preferred: PanelWidths, width: number, hasSession
   };
 }
 
-export function maxPanelWidth(panel: Panel, widths: PanelWidths, width: number, hasSessions: boolean): number {
+export function maxPanelWidth(panel: Panel, widths: PanelWidths, width: number, hasSessions: boolean, sidebarCollapsed: boolean): number {
   const otherWidth = hasSessions ? widths[panel === "sidebar" ? "sessions" : "sidebar"] : 0;
-  return Math.max(MIN_WIDTHS[panel], width - DIVIDER_WIDTH * (hasSessions ? 2 : 1) - otherWidth - MIN_WIDTHS.detail);
+  const dividers = (hasSessions ? 1 : 0) + (sidebarCollapsed ? 0 : 1);
+  return Math.max(MIN_WIDTHS[panel], width - DIVIDER_WIDTH * dividers - otherWidth - MIN_WIDTHS.detail);
 }
 
-export function resizePanel(panel: Panel, requested: number, widths: PanelWidths, width: number, hasSessions: boolean): PanelWidths {
-  return { ...widths, [panel]: Math.round(Math.max(MIN_WIDTHS[panel], Math.min(requested, maxPanelWidth(panel, widths, width, hasSessions)))) };
+export function resizePanel(panel: Panel, requested: number, widths: PanelWidths, width: number, hasSessions: boolean, sidebarCollapsed: boolean): PanelWidths {
+  return { ...widths, [panel]: Math.round(Math.max(MIN_WIDTHS[panel], Math.min(requested, maxPanelWidth(panel, widths, width, hasSessions, sidebarCollapsed)))) };
 }

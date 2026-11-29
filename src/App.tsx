@@ -51,6 +51,7 @@ export default function App() {
   const agents = detectedAgents ?? NO_AGENTS;
   const [preferredAgents, setPreferredAgents] = useUiPreference("agents");
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [search, setSearch] = useState("");
   const [loadedSession, setLoadedSession] = useState<{ detail: SessionDetail; reading: SessionReading } | null>(null);
   const detail = loadedSession?.detail ?? null;
@@ -561,11 +562,14 @@ export default function App() {
 
       {tab === "sessions" ? (
         <ResizableLayout
+          sidebarCollapsed={sidebarCollapsed}
           sidebar={<Sidebar
             selectedAgent={selectedAgent}
             projects={sidebarGroups}
             selected={selectedProject}
             onSelect={selectProject}
+            collapsed={sidebarCollapsed}
+            onToggle={() => setSidebarCollapsed(value => !value)}
             loading={loading}
             disabled={sessionActionsBusy}
             catalogIncomplete={!!catalogError || catalogWarnings.length > 0}

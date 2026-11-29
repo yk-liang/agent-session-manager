@@ -1,4 +1,4 @@
-import { Folder, Folders, FolderX } from "lucide-react";
+import { Folder, Folders, FolderX, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { SessionGroup } from "../sessionGroups";
 import { relativeTime, shortPath } from "../utils";
 import PathLabel from "./PathLabel";
@@ -9,6 +9,8 @@ interface Props {
   projects: SessionGroup[];
   selected: string | null;
   onSelect: (dirName: string | null) => void;
+  collapsed: boolean;
+  onToggle: () => void;
   disabled?: boolean;
   loading: boolean;
   /** 扫描不完整时无法确认总数。 */
@@ -20,6 +22,8 @@ export default function Sidebar({
   projects,
   selected,
   onSelect,
+  collapsed,
+  onToggle,
   disabled = false,
   loading,
   catalogIncomplete = false,
@@ -28,10 +32,17 @@ export default function Sidebar({
   const countLabel = catalogIncomplete
     ? (total > 0 ? `已列出 ${total} 个会话` : "会话数量暂不可确认")
     : `${total} 个会话`;
+  const toggleLabel = collapsed ? "展开项目列表" : "收起项目列表";
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" data-collapsed={collapsed}>
       <div className="sidebar-projects-header">
-        <div className="sidebar-title">项目</div>
+        <div className="sidebar-heading">
+          <div className="sidebar-title">项目</div>
+          <button type="button" className="btn-icon btn-ghost" title={toggleLabel} aria-label={toggleLabel}
+            aria-expanded={!collapsed} onClick={onToggle}>
+            <UiIcon icon={collapsed ? PanelLeftOpen : PanelLeftClose} />
+          </button>
+        </div>
         <button
           type="button"
           className={`project-item${selected === null ? " active" : ""}`}
