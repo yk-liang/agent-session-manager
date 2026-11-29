@@ -264,6 +264,60 @@ fn context_visibility_opencode_v2_synthetic_and_compaction() {
 }
 
 #[test]
+fn v2_split_parts_restore_output_without_duplicating_inline_content() {
+    let (_dir, path) = fixture();
+    let original = read_session_at(&path, "ses_v2").unwrap();
+    let db = Connection::open(&path).unwrap();
+    // OpenCode 2.4.1 uses (message_id, ordinal) for part identity.
+    // Migrate one message; leave the other in the older inline format.
+    db.execute_batch(
+        "CREATE TABLE session_part (
+            message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+            type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+            PRIMARY KEY (message_id, ordinal)
+        );
+        CREATE INDEX session_part_session_message_idx ON session_part(session_id, message_id, ordinal);
+        INSERT INTO session_part
+        SELECT m.id,m.session_id,p.key,json_extract(p.value,'$.type'),json_extract(p.value,'$.id'),
+            m.time_created-p.key,m.time_updated,p.value
+        FROM session_message m, json_each(m.data,'$.content') p WHERE m.id='msg_a';
+        UPDATE session_message SET data=json_set(data,'$.content',json('[]')) WHERE id='msg_a';",
+    ).unwrap();
+    let bytes = db.query_row(
+        "SELECT (SELECT sum(octet_length(data)) FROM session_message WHERE session_id='ses_v2')
+            + (SELECT sum(octet_length(data)) FROM session_part WHERE session_id='ses_v2')",
+        [],
+        |row| row.get::<_, i64>(0),
+    ).unwrap() as u64;
+
+    let catalog = catalog_at(&path, false).unwrap();
+    assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+    let meta = &catalog.sessions[0];
+    assert_eq!(meta.assistant_text_count, 2, "split and inline messages both count");
+    assert_eq!(meta.size_bytes, Some(bytes));
+    let detail = read_session_at(&path, "ses_v2").unwrap();
+    assert_eq!(detail.events, original.events, "ordinal, not part timestamp, determines order");
+    assert_eq!(detail.meta.assistant_text_count, 2);
+    assert_eq!(detail.meta.size_bytes, Some(bytes));
+    assert_eq!(search_events_at(&path, meta).unwrap(), detail.events);
+
+    let view = read_session_mode_at(&path, "ses_v2", true).unwrap();
+    let token = view.events[4]["message"]["content"][0]["deferred"].as_str().unwrap();
+    assert_eq!(deferred::read(token).unwrap()["content"][0]["text"], "V2 result needle");
+
+    for update in [
+        "json_set(data,'$.content',json('[{\"type\":\"text\",\"text\":\"stale inline\"}]'))",
+        "json_remove(data,'$.content')",
+    ] {
+        db.execute(&format!("UPDATE session_message SET data={update} WHERE id='msg_a'"), []).unwrap();
+        let detail = read_session_at(&path, "ses_v2").unwrap();
+        assert_eq!(detail.events, original.events);
+        assert!(detail.warnings.is_empty(), "{:?}", detail.warnings);
+    }
+}
+
+#[test]
 fn v2_deferred_tools_track_individual_content_and_wal_updates() {
     let (_dir, path) = fixture();
     let db = Connection::open(&path).unwrap();

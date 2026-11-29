@@ -22,8 +22,14 @@ pub(super) fn session_sizes(conn: &Connection, session: Option<&str>) -> HashMap
         "1"
     };
     let legacy_messages = if exists(conn, "session_v2").unwrap_or(false) {
+        let split_bytes = if exists(conn, "session_part").unwrap_or(false) {
+            " + coalesce((SELECT SUM(octet_length(p.data)) FROM main.session_part p
+                WHERE p.session_id=m.session_id AND p.message_id=m.id), 0)"
+        } else {
+            ""
+        };
         let sql = format!(
-            "SELECT m.session_id, SUM(octet_length(m.data))
+            "SELECT m.session_id, SUM(octet_length(m.data){split_bytes})
              FROM temp._asm_v2_messages m JOIN main.session_v2 s ON s.id = m.session_id
              WHERE {scope} GROUP BY m.session_id"
         );
@@ -181,6 +187,14 @@ pub(super) fn prepare(conn: &Connection, session: Option<&str>) -> rusqlite::Res
     } else {
         "NULL"
     };
+    // OpenCode 2.4 把助手分段移入 session_part；同库旧消息仍可能使用内联数组。
+    let split_parts = exists(conn, "session_part")?;
+    let inline_only = if split_parts {
+        " AND NOT EXISTS (SELECT 1 FROM main.session_part sp
+            WHERE sp.session_id=m.session_id AND sp.message_id=m.id)"
+    } else {
+        ""
+    };
     let mut parts = format!(
         "SELECT id || ':v2:0000000000' AS id,id AS message_id,time_created,
             json_object('type','text','text',json_extract(data,'$.text')) AS data
@@ -199,7 +213,7 @@ pub(super) fn prepare(conn: &Connection, session: Option<&str>) -> rusqlite::Res
         FROM temp._asm_v2_messages m, json_each(CASE
             WHEN json_valid(m.data) AND json_type(m.data,'$.content')='array'
             THEN json_extract(m.data,'$.content') ELSE '[]' END) p
-        WHERE m.type='assistant'
+        WHERE m.type='assistant'{inline_only}
         UNION ALL
         SELECT id || ':v2:context',id,time_created,
             json_object('type','context','contextKind',type,'record',json(data))
@@ -220,13 +234,26 @@ pub(super) fn prepare(conn: &Connection, session: Option<&str>) -> rusqlite::Res
                     'content', json_extract(data,'$.output.output')))
         FROM temp._asm_v2_messages WHERE type='shell' AND json_valid(data)
         UNION ALL
-        SELECT id || ':v2:invalid',id,time_created,'{{'
-        FROM temp._asm_v2_messages WHERE type='assistant' AND json_valid(data)
+        SELECT m.id || ':v2:invalid',m.id,m.time_created,'{{'
+        FROM temp._asm_v2_messages m WHERE m.type='assistant' AND json_valid(m.data){inline_only}
             AND (
                 (json_type(data,'$.content') IS NULL AND COALESCE(json_type(data,'$.error'),'null')='null')
                 OR COALESCE(json_type(data,'$.content'),'null') NOT IN ('array','null')
             )",
     );
+    if split_parts {
+        // 沿用消息时间与基于分段序号的 ID：按 ordinal 排序，不受分段时间变化影响。
+        parts.push_str(
+            " UNION ALL
+             SELECT m.id || ':v2:' || printf('%010d',p.ordinal), m.id, m.time_created,
+                 CASE WHEN json_valid(p.data) THEN
+                     CASE WHEN json_type(p.data)='object' THEN p.data ELSE '{' END
+                 ELSE '{' END
+             FROM temp._asm_v2_messages m
+             JOIN main.session_part p ON p.session_id=m.session_id AND p.message_id=m.id
+             WHERE m.type='assistant'",
+        );
+    }
     if legacy_messages && exists(conn, "part")? {
         parts.push_str(
             " UNION ALL SELECT p.id,p.message_id,p.time_created,p.data
