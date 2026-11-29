@@ -834,6 +834,7 @@ fn build_meta(
         has_transcript: true,
         archived: row.archived,
         stats_pending: false,
+        can_delete: None,
         source_files: Vec::new(),
     })
 }

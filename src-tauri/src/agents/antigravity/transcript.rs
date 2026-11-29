@@ -94,6 +94,7 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
             has_transcript: false,
             archived: false,
             stats_pending: false,
+            can_delete: None,
             source_files: vec![path.to_path_buf(), wal],
         };
         let mut detail_events = Vec::new();

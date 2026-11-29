@@ -52,6 +52,8 @@ export interface SessionMeta extends SessionRef {
   sizeBytes?: number;
   hasTranscript: boolean;
   archived?: boolean;
+  /** 在 Agent 允许删除时进一步限制单条会话；缺省沿用 Agent 的策略。 */
+  canDelete?: boolean;
   statsPending?: boolean;
   /** 仅前端：统计仍在后台计算，消息数沿用同一会话上次确认的值；未知统计不会带此标记。 */
   statsRetained?: boolean;

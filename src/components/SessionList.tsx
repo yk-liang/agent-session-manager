@@ -39,6 +39,7 @@ interface Props {
   onToggleArchive: (session: SessionMeta) => void;
   toast: (message: string, error?: boolean) => void;
   checkedSessionKeys: Set<string>;
+  deletableKeys: ReadonlySet<string>;
   onToggleBatch: () => void;
   onToggleAll: () => void;
   onDeleteSelected: () => void;
@@ -81,6 +82,7 @@ export default function SessionList({
   onToggleArchive,
   toast,
   checkedSessionKeys,
+  deletableKeys,
   onToggleBatch,
   onToggleAll,
   onDeleteSelected,
@@ -102,8 +104,8 @@ export default function SessionList({
 }: Props) {
   const busy = loading || refreshing;
   const selectedCount = batchMode && checkedSessionKeys.size
-    ? new Set(rows.filter(row => checkedSessionKeys.has(row.key)).map(row => row.key)).size : 0;
-  const allSelected = selectedCount > 0 && rows.every(row => checkedSessionKeys.has(row.key));
+    ? [...checkedSessionKeys].filter(key => deletableKeys.has(key)).length : 0;
+  const allSelected = selectedCount > 0 && selectedCount === deletableKeys.size;
   const scroll = useRef<HTMLDivElement>(null);
   const getItemKey = useCallback((index: number) => `${agent?.id}:${rows[index].key}`, [agent?.id, rows]);
   const list = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current,
@@ -165,7 +167,7 @@ export default function SessionList({
             )}
           </div>
           {agent && agent.deletePolicy !== "readOnly" && (
-            <button type="button" onClick={onToggleBatch} disabled={disabled || busy || searchPending || (!batchMode && rows.length === 0)}>
+            <button type="button" onClick={onToggleBatch} disabled={disabled || busy || searchPending || (!batchMode && deletableKeys.size === 0)}>
               {batchMode ? "完成" : "批量管理"}
             </button>
           )}
@@ -177,7 +179,7 @@ export default function SessionList({
             已选中 {selectedCount} 个会话
           </div>
           <div className="batch-actions">
-            <button type="button" onClick={onToggleAll} disabled={disabled || busy || searchPending || rows.length === 0}>
+            <button type="button" onClick={onToggleAll} disabled={disabled || busy || searchPending || deletableKeys.size === 0}>
               {allSelected ? "取消全选" : "全选结果"}
             </button>
             <button type="button" className="danger" onClick={onDeleteSelected} disabled={disabled || busy || searchPending || selectedCount === 0}>
@@ -280,9 +282,9 @@ export default function SessionList({
                   style={{ left: 8 + index * 18 }} />)}
                 <div className={cardClass} title={cardTitle}>
                   {batchMode ? (
-                    <label className="session-card-selection">
+                    <label className="session-card-selection" title={deletableKeys.has(key) ? undefined : "此会话为只读"}>
                       <Checkbox checked={checkedSessionKeys.has(key)} onChange={() => onSelect(s)}
-                        disabled={disabled || busy || searchPending}
+                        disabled={disabled || busy || searchPending || !deletableKeys.has(key)}
                         aria-label={`选择会话：${title}（${s.projectDir}）`} />
                       <span className="session-card-content">{body}</span>
                     </label>

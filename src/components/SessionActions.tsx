@@ -2,7 +2,7 @@ import { Archive, ArchiveRestore, Copy, Terminal, Trash2, type LucideIcon } from
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "../api";
 import type { AgentInfo, SessionMeta } from "../types";
-import { displaySessionId } from "../utils";
+import { canDeleteSession, displaySessionId } from "../utils";
 import UiIcon from "./UiIcon";
 import { useResumeInTerminal } from "./TerminalActionsProvider";
 
@@ -20,7 +20,7 @@ export default function SessionActions({ agent, session, onRequestDelete, onTogg
   const resume = useResumeInTerminal();
   const canResume = agent.supportsResume !== false && !session.archived && session.hasTranscript && !session.subagent && (session.codex?.canResume ?? true)
     && (!agent.resumeEntrypoint || session.entrypoint === agent.resumeEntrypoint);
-  const canDelete = agent.deletePolicy !== "readOnly";
+  const canDelete = canDeleteSession(agent, session);
   if (!canResume && !canDelete && !agent.supportsArchive) return null;
 
   const copyResume = async () => {

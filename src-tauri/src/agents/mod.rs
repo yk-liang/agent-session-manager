@@ -88,6 +88,9 @@ pub struct SessionMeta {
     /// 首屏仅有文件头时尚无精确计数；后台摘要完成后清除。
     #[serde(default)]
     pub stats_pending: bool,
+    /// 在 Agent 允许删除时进一步限制单条会话；缺省沿用 Agent 的策略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_delete: Option<bool>,
     /// 后端搜索定位及缓存校验用的源文件，SQLite 同时记录 WAL；不通过 IPC 暴露。
     #[serde(skip)]
     pub source_files: Vec<PathBuf>,
@@ -593,7 +596,8 @@ mod tests {
         for source in all_sources() {
             let expected = match source.id() {
                 "codex" | "opencode" => DeletePolicy::Permanent,
-                "antigravity" => DeletePolicy::ReadOnly,
+                // Antigravity 的能力取决于本机 CLI 和数据目录，由其 Adapter 测试。
+                "antigravity" => continue,
                 _ => DeletePolicy::Trash,
             };
             assert_eq!(source.delete_policy(), expected, "{}", source.id());

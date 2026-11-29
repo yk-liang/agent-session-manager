@@ -18,7 +18,7 @@ import ConfirmDialog from "./components/ConfirmDialog";
 import ResizableLayout from "./components/ResizableLayout";
 import ReadDiagnostics from "./components/ReadDiagnostics";
 import * as api from "./api";
-import { displaySessionId, isEmptySession, sessionKey } from "./utils";
+import { canDeleteSession, displaySessionId, isEmptySession, sessionKey } from "./utils";
 import { useConversationSearch } from "./useConversationSearch";
 import { catalogGroups } from "./sessionGroups";
 import { QODER_CN, sessionAgentId, sessionAgents } from "./sessionSources";
@@ -241,13 +241,14 @@ export default function App() {
     ? new Set([...expandedSessions, ...tree.ancestors(activeRevealKey, scopeKeys)])
     : expandedSessions, [activeRevealKey, expandedSessions, tree, scopeKeys]);
   const sessionRows = useMemo(() => tree.rows(filtered, expanded, Boolean(query)), [tree, filtered, expanded, query]);
-  const visibleKeys = useMemo(() => new Set(sessionRows.map(row => row.key)), [sessionRows]);
+  const deletableKeys = useMemo(() => new Set(sessionRows.filter(row => canDeleteSession(currentAgent, row.session))
+    .map(row => row.key)), [currentAgent, sessionRows]);
 
   useEffect(() => {
     if (!batchMode || batchBusy || !checkedSessionKeys.size) return;
-    const remaining = [...checkedSessionKeys].filter(key => visibleKeys.has(key));
+    const remaining = [...checkedSessionKeys].filter(key => deletableKeys.has(key));
     if (remaining.length !== checkedSessionKeys.size) setCheckedSessionKeys(new Set(remaining));
-  }, [batchMode, batchBusy, visibleKeys, checkedSessionKeys]);
+  }, [batchMode, batchBusy, deletableKeys, checkedSessionKeys]);
 
   const selectedDetail = useMemo(() => {
     if (tab !== "sessions" || !detail || !selectedAgent) return detail;
@@ -300,7 +301,8 @@ export default function App() {
   };
 
   const openSession = (session: SessionMeta, toggleSelection = false) => {
-    if (!selectedAgent || sessionActionsBusy || mutationRunning.current || (toggleSelection && batchBusy)) return;
+    if (!selectedAgent || sessionActionsBusy || mutationRunning.current
+      || (toggleSelection && (batchBusy || !canDeleteSession(currentAgent, session)))) return;
     setRevealKey(query && session.subagent ? sessionKey(session) : null);
     if (toggleSelection) {
       const key = sessionKey(session);
@@ -420,13 +422,13 @@ export default function App() {
 
   const toggleAll = () => {
     if (sessionActionsBusy || batchBusy) return;
-    const allSelected = [...visibleKeys].every(key => checkedSessionKeys.has(key));
-    setCheckedSessionKeys(allSelected ? new Set() : new Set(visibleKeys));
+    const allSelected = [...deletableKeys].every(key => checkedSessionKeys.has(key));
+    setCheckedSessionKeys(allSelected ? new Set() : new Set(deletableKeys));
   };
 
   const requestDeletion = (target: SessionDeleteTarget) => {
-    if (!currentAgent || currentAgent.deletePolicy === "readOnly" || sessionActionsBusy
-      || mutationRunning.current || !target.sessions.length) return;
+    if (!currentAgent || sessionActionsBusy || mutationRunning.current || !target.sessions.length
+      || target.sessions.some(session => !canDeleteSession(currentAgent, session))) return;
     setOperation({ kind: "confirmDelete", request: { ...target, agent: currentAgent } });
   };
 
@@ -464,7 +466,7 @@ export default function App() {
 
   const requestBatchDelete = () => {
     if (batchBusy) return;
-    const selectedRows = sessionRows.filter(row => checkedSessionKeys.has(row.key));
+    const selectedRows = sessionRows.filter(row => deletableKeys.has(row.key) && checkedSessionKeys.has(row.key));
     const selectedKeys = new Set(selectedRows.map(row => row.key));
     const roots = selectedRows.filter(row => !tree.ancestors(row.key).some(parent => selectedKeys.has(parent)));
     requestDeletion({ mode: "batch", sessions: roots.map(row => row.session) });
@@ -596,6 +598,7 @@ export default function App() {
             onToggleArchive={toggleSessionArchive}
             toast={showToast}
             checkedSessionKeys={checkedSessionKeys}
+            deletableKeys={deletableKeys}
             onToggleBatch={toggleBatch}
             onToggleAll={toggleAll}
             onDeleteSelected={requestBatchDelete}

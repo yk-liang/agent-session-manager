@@ -1,3 +1,4 @@
+mod deletion;
 pub(crate) mod models;
 pub(crate) mod proto;
 pub(crate) mod storage;
@@ -7,6 +8,8 @@ mod tools;
 mod transcript;
 
 use super::lineage::{Lineage, Node};
+use super::deletion::{Outcome, PreserveUsage};
+use super::search::SessionRef;
 use super::{
     assemble_catalog, expand_tilde, read_dir_warned, AgentSource, AgentWatchPaths, Catalog,
     DeletePolicy, SessionDetail, SessionMeta,
@@ -20,9 +23,10 @@ use std::{
 use summaries::Index;
 
 const SUMMARY_CACHE_KIND: &str = "antigravity-v4";
+const CLI_DATA_ROOT: &str = ".gemini/antigravity-cli";
 
 const DEFAULT_ROOTS: [&str; 6] = [
-    ".gemini/antigravity-cli",
+    CLI_DATA_ROOT,
     ".gemini/antigravity",
     ".gemini/antigravity-ide",
     ".gemini/antigravity-backup",
@@ -115,9 +119,11 @@ fn candidate_files(roots: &[PathBuf], warnings: &mut Vec<String>) -> Vec<PathBuf
 fn catalog_in(roots: &[PathBuf], include_empty: bool, cancelled: &dyn Fn() -> bool) -> Result<Catalog, String> {
     let mut warnings = Vec::new();
     let mut sessions = BTreeMap::<_, SessionMeta>::new();
+    let managed_root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, roots));
     for root in roots {
-        for meta in root_sessions(root, &mut warnings, cancelled)? {
+        for mut meta in root_sessions(root, &mut warnings, cancelled)? {
             if include_empty || !meta.is_empty() {
+                meta.can_delete = Some(managed_root.as_ref() == Some(root) && deletion::valid_id(&meta.session_id));
                 let key = (meta.project_dir.clone(), meta.session_id.clone());
                 if sessions.get(&key).is_none_or(|old| prefer(&meta, old)) {
                     sessions.insert(key, meta);
@@ -263,7 +269,9 @@ impl AgentSource for AntigravitySource {
     fn read_session(&self, project_dir: &str, session_id: &str) -> Result<SessionDetail, String> {
         let mut warnings = Vec::new();
         let mut detail: Option<SessionDetail> = None;
-        for path in candidate_files(&conversation_dirs(), &mut warnings) {
+        let roots = conversation_dirs();
+        let managed_root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, &roots));
+        for path in candidate_files(&roots, &mut warnings) {
             if path.file_stem().and_then(|stem| stem.to_str()) != Some(session_id) {
                 continue;
             }
@@ -276,6 +284,8 @@ impl AgentSource for AntigravitySource {
                     if next.meta.project_dir == project_dir
                         && detail.as_ref().is_none_or(|old| prefer(&next.meta, &old.meta))
                     {
+                        next.meta.can_delete =
+                            Some(managed_root.as_deref() == Some(root) && deletion::valid_id(session_id));
                         detail = Some(next);
                     }
                 }
@@ -302,7 +312,18 @@ impl AgentSource for AntigravitySource {
         Ok(detail.events)
     }
     fn delete_policy(&self) -> DeletePolicy {
-        DeletePolicy::ReadOnly
+        let root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, &conversation_dirs()));
+        deletion::policy(root.as_deref(), super::find_executable("agy").as_deref())
+    }
+    fn delete_sessions(
+        &self,
+        sessions: &[SessionRef],
+        preserve: &mut dyn PreserveUsage,
+        outcome: &mut Outcome<'_>,
+    ) -> Result<(), String> {
+        let bin = super::find_executable("agy").ok_or("未找到 agy，请安装支持会话删除的 Antigravity CLI")?;
+        let home = dirs::home_dir().ok_or("无法确定 Antigravity CLI 的主目录")?;
+        deletion::delete(&bin, &home, &conversation_dirs(), sessions, preserve, outcome)
     }
     fn resume_entrypoint(&self) -> Option<&'static str> {
         Some("cli")
