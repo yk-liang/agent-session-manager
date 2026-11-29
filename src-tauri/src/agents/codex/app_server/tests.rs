@@ -114,6 +114,11 @@ fn local_app_server_moves_and_deletes_a_temporary_rollout() {
     );
 
     update(ThreadAction::Archive);
+    // 模拟压缩已替换原日志，但 App Server 的索引仍记录 .jsonl。
+    let compressed = archived.with_extension("jsonl.zst");
+    let bytes = fs::read(&archived).unwrap();
+    fs::write(&compressed, zstd::stream::encode_all(bytes.as_slice(), 0).unwrap()).unwrap();
+    fs::remove_file(&archived).unwrap();
     let children = [
         ("019a2856-2000-7000-8000-000000000002", id),
         (
@@ -139,7 +144,7 @@ fn local_app_server_moves_and_deletes_a_temporary_rollout() {
     let result = outcome.finish();
     assert!(result.failures.is_empty(), "{:?}", result.failures);
     assert_eq!(result.removed.len(), 3);
-    assert!(!archived.exists());
+    assert!(!compressed.exists());
     assert!(super::super::read_session_in(&root, id).is_err());
 }
 

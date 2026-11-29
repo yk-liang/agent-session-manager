@@ -61,14 +61,25 @@ pub(super) fn delete(
     };
     let mut connection = Connection::open(home, &check, None)?;
     run(home, &scopes, preserve, outcome, |target, ready| connection.run(|server| {
-        let path = server.read_thread(&target.session.project_dir, &target.session.session_id)?;
-        if path.is_some_and(|path| !target.files.iter().any(|file| normalized(file) == normalized(Path::new(&path)))) {
-            return Err(UpdateError::Operation("Codex App Server 返回的日志路径已变化，请刷新后重试".into()));
+        if let Some(path) = server.read_thread(&target.session.project_dir, &target.session.session_id)? {
+            verify_rollout_path(Path::new(&path), &target.files).map_err(UpdateError::Operation)?;
         }
         ready().map_err(UpdateError::Operation)?;
         server.mutate(ThreadAction::Delete, &target.session.session_id)
     }));
     Ok(())
+}
+
+fn verify_rollout_path(path: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let path = normalized(path);
+    let in_scope = |path: &Path| files.iter().any(|file| normalized(file) == path);
+    // Codex 可能仍返回压缩前的路径。只有原文件确实不存在，且压缩副本已纳入删除范围，才视为同一日志。
+    if in_scope(&path) || (path.extension().is_some_and(|ext| ext == "jsonl")
+        && in_scope(&path.with_extension("jsonl.zst")) && !present(&path)?)
+    {
+        return Ok(());
+    }
+    Err("Codex App Server 返回的日志路径已变化，请刷新后重试".into())
 }
 
 /// delete 在 App Server 确认线程后、发出删除前调用 ready 做最后一次复核。
@@ -241,6 +252,23 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn verifies_the_exact_rollout_or_its_compressed_replacement() {
+        let home = tempfile::tempdir().unwrap();
+        let plain = home.path().join("rollout-example.jsonl");
+        let compressed = plain.with_extension("jsonl.zst");
+        let files = std::slice::from_ref(&compressed);
+        assert!(verify_rollout_path(&compressed, files).is_ok());
+        assert!(verify_rollout_path(&plain, files).is_ok());
+        assert!(verify_rollout_path(&home.path().join("archive/rollout-example.jsonl"), files).is_err());
+        assert!(verify_rollout_path(&home.path().join("rollout-other.jsonl"), files).is_err());
+
+        // 原路径现存但未被扫描确认为同一线程时，不能用压缩副本替它通过校验。
+        fs::write(&plain, b"other log").unwrap();
+        assert!(verify_rollout_path(&plain, files).is_err());
+        assert!(verify_rollout_path(&plain, std::slice::from_ref(&plain)).is_ok());
+    }
 
     #[test]
     fn deletion_scope_includes_nested_archived_children_and_excludes_orphans() {
