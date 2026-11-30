@@ -5,10 +5,7 @@ use serde_json::json;
 use std::fs;
 use std::sync::atomic::AtomicUsize;
 
-const OPTIONS: FamilyOptions = FamilyOptions {
-    use_runtime_model: true,
-    filter_non_cli_entrypoint: true,
-};
+const OPTIONS: FamilyOptions = FamilyOptions::QODER;
 
 struct Fixture {
     dir: tempfile::TempDir,

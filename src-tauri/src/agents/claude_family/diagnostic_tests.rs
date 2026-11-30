@@ -1,9 +1,6 @@
 use super::*;
 
-const OPTIONS: FamilyOptions = FamilyOptions {
-    use_runtime_model: true,
-    filter_non_cli_entrypoint: true,
-};
+const OPTIONS: FamilyOptions = FamilyOptions::QODER;
 
 #[test]
 fn detail_reports_content_warning_and_missing_source_separately() {

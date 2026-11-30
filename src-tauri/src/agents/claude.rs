@@ -5,10 +5,7 @@ use super::deletion::{Outcome, PreserveUsage};
 use super::{shell_quote, AgentSource, Catalog, ConfigFile, SessionDetail};
 use std::path::{Path, PathBuf};
 
-const OPTS: FamilyOptions = FamilyOptions {
-    use_runtime_model: false,
-    filter_non_cli_entrypoint: false,
-};
+const OPTS: FamilyOptions = FamilyOptions::CLAUDE;
 
 fn configured_dirs() -> Vec<PathBuf> {
     let overrides = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
@@ -125,7 +122,7 @@ impl AgentSource for ClaudeSource {
     ) -> Result<(), String> {
         super::deletion::trash(sessions, |session| {
             let (root, name) = project_location(&session.project_dir)?;
-            claude_family::trash_plan(&root, name, &session.session_id)
+            claude_family::trash_plan(&root, name, &session.session_id, OPTS)
         }, preserve, outcome)
     }
     fn resume_command(&self, session_id: &str, _fork: bool) -> Option<String> {

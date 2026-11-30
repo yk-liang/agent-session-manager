@@ -153,8 +153,10 @@ mod tests {
             .sum()
     }
 
-    fn targets(root: &Path, id: &str) -> Vec<PathBuf> {
-        crate::agents::claude_family::trash_plan(root, "project", id).unwrap().targets
+    fn targets(agent: &str, root: &Path, id: &str) -> Vec<PathBuf> {
+        use crate::agents::claude_family::{trash_plan, FamilyOptions};
+        let opts = if agent == "qoder" { FamilyOptions::QODER } else { FamilyOptions::CLAUDE };
+        trash_plan(root, "project", id, opts).unwrap().targets
     }
 
     #[test]
@@ -187,7 +189,7 @@ mod tests {
             record(&root.join("other/cccc.jsonl"), "cccc", "unrelated", 990);
             let ledger = temp.path().join("ledger.sqlite3");
             let mut store = Store::open_with_ledger(None, Some(&ledger));
-            let targets = targets(&root, "aaaa");
+            let targets = targets(agent, &root, "aaaa");
             save(agent, &[temp.path().join("missing"), root], &mut store, &targets).unwrap();
             fs::remove_file(&parent).unwrap();
             fs::remove_dir_all(&children).unwrap();
@@ -239,7 +241,7 @@ mod tests {
             .unwrap();
         let scope = super::super::scope("qoder", &[root.clone()]);
         let old_other = serde_json::to_value(store.load_file(&scope, &other).unwrap()).unwrap();
-        let targets = targets(&root, "aaaa");
+        let targets = targets("qoder", &root, "aaaa");
         save("qoder", &[root.clone()], &mut store, &targets).unwrap();
         fs::remove_file(&parent).unwrap();
         assert_eq!(total(&mut store), 110);
@@ -332,7 +334,7 @@ mod tests {
         fs::create_dir_all(&children).unwrap();
         record(&root.join("project/bbbb.jsonl"), "bbbb", "unrelated", 99);
         let mut store = Store::open(None);
-        let targets = targets(&root, "aaaa");
+        let targets = targets("qoder", &root, "aaaa");
         save("qoder", &[root.clone()], &mut store, &targets).unwrap();
         assert_eq!(total(&mut store), 0);
         let outside = temp.path().join("outside.jsonl");

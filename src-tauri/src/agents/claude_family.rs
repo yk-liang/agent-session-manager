@@ -23,6 +23,20 @@ pub struct FamilyOptions {
     pub use_runtime_model: bool,
     /// 过滤 entrypoint 非 cli 的会话（QoderWork/云端）
     pub filter_non_cli_entrypoint: bool,
+    use_explicit_subagent_parent: bool,
+}
+
+impl FamilyOptions {
+    pub const CLAUDE: Self = Self {
+        use_runtime_model: false,
+        filter_non_cli_entrypoint: false,
+        use_explicit_subagent_parent: true,
+    };
+    pub const QODER: Self = Self {
+        use_runtime_model: true,
+        filter_non_cli_entrypoint: true,
+        use_explicit_subagent_parent: false,
+    };
 }
 
 /// 子会话日志和元数据位于 `projects/<项目>/<会话>/subagents/` 下。
@@ -355,7 +369,7 @@ fn sessions_in_dir(
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        for (_, meta) in subagents::group(&dir, roots.get(root_id), root_id, summary, warnings) {
+        for (_, meta) in subagents::group(&dir, roots.get(root_id), root_id, opts, summary, warnings) {
             if is_relevant(&meta, opts) && (include_empty || !meta.is_empty()) {
                 sessions.push(meta);
             }
@@ -418,7 +432,7 @@ pub fn read_session(
         let root_log = project.join(format!("{root_id}.jsonl"));
         let root = root_log.symlink_metadata().is_ok_and(|meta| meta.is_file())
             .then(|| summary(&root_log).ok()).flatten().map(|(meta, _)| meta);
-        let group = subagents::group(&project, root.as_ref(), root_id, summary, &mut warnings);
+        let group = subagents::group(&project, root.as_ref(), root_id, opts, summary, &mut warnings);
         let (child, known) = group.iter().find(|(child, _)| child.id == id).ok_or("未找到该子会话")?;
         let log = super::verify_within_root(&project, &child.log, super::TargetKind::File)?;
         let mut detail = read_transcript(&log, project_dir, opts)?;
@@ -530,14 +544,14 @@ fn read_transcript(path: &Path, project_dir: &str, opts: FamilyOptions) -> Resul
 }
 
 /// 会话日志和同名状态目录一并移入废纸篓；子会话只移走它自己的日志及子孙会话。
-pub(crate) fn trash_plan(base: &Path, project_dir: &str, session_id: &str) -> Result<TrashPlan, String> {
+pub(crate) fn trash_plan(base: &Path, project_dir: &str, session_id: &str, opts: FamilyOptions) -> Result<TrashPlan, String> {
     if !is_safe_name(project_dir) {
         return Err("项目目录名无效".into());
     }
     let dir = base.join(project_dir);
     let project = super::verify_within_root(base, &dir, super::TargetKind::Dir)?;
     if let Some((root_id, id)) = subagents::child_identity(session_id) {
-        return subagents::trash_plan(&project, root_id, id);
+        return subagents::trash_plan(&project, root_id, id, opts);
     }
     if !is_session_id(session_id) {
         return Err("会话 ID 无效".into());
@@ -563,7 +577,7 @@ pub(crate) fn trash_plan(base: &Path, project_dir: &str, session_id: &str) -> Re
             &state_dir,
             super::TargetKind::Dir,
         )?);
-        plan.sessions.extend(subagents::verified_logs(&project, session_id)?);
+        plan.sessions.extend(subagents::verified_logs(&project, session_id, opts)?);
     }
     if jsonl_present {
         // 结构校验通过后再复核内容身份：sessionId 必须与文件名一致
@@ -594,15 +608,8 @@ fn verify_jsonl_session_id(path: &Path, session_id: &str) -> Result<(), String> 
 mod tests {
     use super::*;
 
-    const QODER_OPTS: FamilyOptions = FamilyOptions {
-        use_runtime_model: true,
-        filter_non_cli_entrypoint: true,
-    };
-
-    const CLAUDE_OPTS: FamilyOptions = FamilyOptions {
-        use_runtime_model: false,
-        filter_non_cli_entrypoint: false,
-    };
+    const QODER_OPTS: FamilyOptions = FamilyOptions::QODER;
+    const CLAUDE_OPTS: FamilyOptions = FamilyOptions::CLAUDE;
 
     #[test]
     fn empty_sessions_keep_authoritative_project_path_when_toggled() {
@@ -751,14 +758,14 @@ mod tests {
             assert_eq!(relation.project_owner.unwrap().session_id, "aaaa");
             assert_eq!(detail.events.len(), 1);
         }
-        let targets = trash_plan(temp.path(), "project", "subagent:aaaa:worker").unwrap().targets;
+        let targets = trash_plan(temp.path(), "project", "subagent:aaaa:worker", CLAUDE_OPTS).unwrap().targets;
         assert_eq!(targets.len(), 3);
         assert!(targets.contains(&worker.canonicalize().unwrap()));
         assert!(targets.contains(&reviewer.canonicalize().unwrap()));
         assert!(!targets.contains(&project.join("aaaa.jsonl").canonicalize().unwrap()));
-        assert_eq!(trash_plan(temp.path(), "project", "aaaa").unwrap().targets.len(), 2);
+        assert_eq!(trash_plan(temp.path(), "project", "aaaa", CLAUDE_OPTS).unwrap().targets.len(), 2);
         fs::write(&reviewer, r#"{"type":"assistant","sessionId":"bbbb","agentId":"reviewer","message":{"content":"Review"}}"#).unwrap();
-        assert!(trash_plan(temp.path(), "project", "aaaa").unwrap_err().contains("身份不符"));
+        assert!(trash_plan(temp.path(), "project", "aaaa", CLAUDE_OPTS).unwrap_err().contains("身份不符"));
         fs::remove_file(project.join("aaaa.jsonl")).unwrap();
         let relation = read_session(temp.path(), "project", "subagent:aaaa:worker", CLAUDE_OPTS).unwrap().meta.subagent.unwrap();
         assert!(relation.orphan);
@@ -980,7 +987,7 @@ mod tests {
         let jsonl = proj.join("aaaa-1111.jsonl");
         fs::write(&jsonl, r#"{"type":"user","sessionId":"bbbb-2222"}"#).unwrap();
 
-        let err = trash_plan(tmp.path(), "-tmp-proj", "aaaa-1111").unwrap_err();
+        let err = trash_plan(tmp.path(), "-tmp-proj", "aaaa-1111", CLAUDE_OPTS).unwrap_err();
         assert!(err.contains("不一致"), "{err}");
         assert!(jsonl.exists(), "中止后文件必须完好");
     }
@@ -994,7 +1001,7 @@ mod tests {
             let jsonl = proj.join(format!("{id}.jsonl"));
             fs::write(&jsonl, contents).unwrap();
             assert!(read_session(tmp.path(), "-tmp-proj", id, CLAUDE_OPTS).unwrap().events.is_empty());
-            assert_eq!(trash_plan(tmp.path(), "-tmp-proj", id).unwrap().targets, [jsonl.canonicalize().unwrap()]);
+            assert_eq!(trash_plan(tmp.path(), "-tmp-proj", id, CLAUDE_OPTS).unwrap().targets, [jsonl.canonicalize().unwrap()]);
         }
     }
 
@@ -1006,7 +1013,7 @@ mod tests {
         let jsonl = proj.join("aaaa-1111.jsonl");
         fs::write(&jsonl, "不是合法 JSON").unwrap();
 
-        let err = trash_plan(tmp.path(), "-tmp-proj", "aaaa-1111").unwrap_err();
+        let err = trash_plan(tmp.path(), "-tmp-proj", "aaaa-1111", CLAUDE_OPTS).unwrap_err();
         assert!(err.contains("无法解析"), "{err}");
         assert!(jsonl.exists(), "损坏文件不得删除");
     }
@@ -1022,7 +1029,7 @@ mod tests {
         let state_dir = proj.join("aaaa-1111");
         fs::create_dir_all(&state_dir).unwrap();
 
-        let err = trash_plan(tmp.path(), "-tmp-proj", "aaaa-1111").unwrap_err();
+        let err = trash_plan(tmp.path(), "-tmp-proj", "aaaa-1111", CLAUDE_OPTS).unwrap_err();
         assert!(err.contains("符号链接"), "{err}");
         assert!(state_dir.exists(), "不得发生部分删除：状态目录必须完好");
         assert!(jsonl.symlink_metadata().is_ok(), "悬空链接本身也不得被动");

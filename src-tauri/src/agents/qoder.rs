@@ -11,10 +11,7 @@ mod cli;
 mod desktop;
 mod grouping;
 
-const OPTS: FamilyOptions = FamilyOptions {
-    use_runtime_model: true,
-    filter_non_cli_entrypoint: true,
-};
+const OPTS: FamilyOptions = FamilyOptions::QODER;
 
 pub struct QoderSource {
     id: &'static str,
@@ -155,7 +152,7 @@ impl AgentSource for QoderSource {
     ) -> Result<(), String> {
         let base = self.projects_dir();
         super::deletion::trash(sessions, |session| {
-            claude_family::trash_plan(&base, &session.project_dir, &session.session_id)
+            claude_family::trash_plan(&base, &session.project_dir, &session.session_id, OPTS)
         }, preserve, outcome)
     }
     fn resume_command(&self, session_id: &str, fork: bool) -> Option<String> {

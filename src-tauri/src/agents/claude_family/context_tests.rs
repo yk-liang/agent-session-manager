@@ -65,7 +65,7 @@ fn context_visibility_claude_and_qoder() {
         let before = fs::read(&file).unwrap();
         let opts = FamilyOptions {
             use_runtime_model,
-            filter_non_cli_entrypoint: false,
+            ..FamilyOptions::CLAUDE
         };
         let catalog = catalog(dir.path(), opts, false, &|| false).unwrap();
         assert_eq!(catalog.sessions.len(), 1);
@@ -120,10 +120,7 @@ fn context_visibility_actual_family_log_if_requested() {
     };
     let path = Path::new(&file);
     let project = path.parent().unwrap();
-    let opts = FamilyOptions {
-        use_runtime_model: false,
-        filter_non_cli_entrypoint: false,
-    };
+    let opts = FamilyOptions::CLAUDE;
     let before = fs::read(path).unwrap();
     let detail = read_session(
         project.parent().unwrap(),

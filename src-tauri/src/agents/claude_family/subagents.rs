@@ -1,4 +1,4 @@
-use super::{is_session_id, SessionMeta};
+use super::{is_session_id, FamilyOptions, SessionMeta};
 use crate::agents::deletion::TrashPlan;
 use crate::agents::{self, lineage::{Lineage, Node}, SessionLocation, TargetKind};
 use serde::Deserialize;
@@ -17,6 +17,8 @@ pub(super) struct Child {
     parent: Parent,
     description: Option<String>,
     tool_use_id: Option<String>,
+    spawn_depth: Option<u64>,
+    declared_parent: Option<Value>,
     missing_sidecar: bool,
 }
 
@@ -33,6 +35,7 @@ struct Metadata {
     description: Option<String>,
     tool_use_id: Option<String>,
     spawn_depth: Option<u64>,
+    parent_agent_id: Option<Value>,
 }
 
 fn valid_agent_id(id: &str) -> bool {
@@ -63,11 +66,12 @@ pub(super) fn group(
     project: &Path,
     root: Option<&SessionMeta>,
     root_id: &str,
+    opts: FamilyOptions,
     summary: impl Fn(&Path) -> Result<(SessionMeta, Vec<String>), String>,
     warnings: &mut Vec<String>,
 ) -> Vec<(Child, SessionMeta)> {
     let mut members = Vec::new();
-    for child in children(project, root_id, warnings) {
+    for child in children(project, root_id, opts, warnings) {
         match summary(&child.log) {
             Ok((mut meta, ws)) => {
                 warnings.extend(ws);
@@ -166,10 +170,10 @@ fn sidecar(log: &Path) -> PathBuf {
     log.with_extension("meta.json")
 }
 
-fn children(project: &Path, root_id: &str, warnings: &mut Vec<String>) -> Vec<Child> {
+fn children(project: &Path, root_id: &str, opts: FamilyOptions, warnings: &mut Vec<String>) -> Vec<Child> {
     let mut children: Vec<_> = child_logs(project, root_id, warnings).into_iter()
         .map(|(id, log)| {
-            let (parent, metadata, missing_sidecar) = match read_metadata(&sidecar(&log)) {
+            let (parent, mut metadata, missing_sidecar) = match read_metadata(&sidecar(&log)) {
                 Ok(None) => (Parent::Root, None, true),
                 Ok(Some(meta)) => {
                     let parent = if meta.spawn_depth.is_some_and(|depth| depth > 1) { Parent::Unknown } else { Parent::Root };
@@ -180,12 +184,20 @@ fn children(project: &Path, root_id: &str, warnings: &mut Vec<String>) -> Vec<Ch
                     (Parent::Unknown, None, false)
                 }
             };
+            // 仅 Claude Code 使用显式字段；类型不匹配也不应悄悄回退到猜测。
+            let declared_parent = if opts.use_explicit_subagent_parent {
+                metadata.as_mut().and_then(|meta| meta.parent_agent_id.take())
+            } else {
+                None
+            };
             Child {
                 id,
                 root_id: root_id.to_owned(),
-                parent,
+                parent: if declared_parent.is_some() { Parent::Unknown } else { parent },
                 description: metadata.as_ref().and_then(|meta| meta.description.clone()).filter(|text| !text.trim().is_empty()),
+                spawn_depth: metadata.as_ref().and_then(|meta| meta.spawn_depth),
                 tool_use_id: metadata.and_then(|meta| meta.tool_use_id).filter(|text| !text.trim().is_empty()),
+                declared_parent,
                 log,
                 missing_sidecar,
             }
@@ -209,7 +221,8 @@ fn resolve_nested(children: &mut [Child], warnings: &mut Vec<String>) {
     if children.len() < 2 || !children.iter().any(|child| child.parent == Parent::Unknown || child.missing_sidecar) {
         return;
     }
-    let mut callers = HashMap::<String, Option<String>>::new();
+    let depths: HashMap<_, _> = children.iter().map(|child| (child.id.clone(), child.spawn_depth)).collect();
+    let mut callers = HashMap::<String, Vec<String>>::new();
     let mut spawn_callers = HashSet::new();
     for child in children.iter() {
         match cached_spawn_calls(&child.log) {
@@ -219,24 +232,40 @@ fn resolve_nested(children: &mut [Child], warnings: &mut Vec<String>) {
                     spawn_callers.insert(child.id.clone());
                 }
                 for call in calls {
-                    let caller = callers.entry(call).or_insert_with(|| Some(child.id.clone()));
-                    if caller.as_deref() != Some(child.id.as_str()) {
-                        *caller = None;
-                    }
+                    callers.entry(call).or_default().push(child.id.clone());
                 }
             }
             Err(error) => warnings.push(error),
         }
     }
     for child in children.iter_mut() {
+        let matches = child.tool_use_id.as_ref().and_then(|id| callers.get(id)).map(Vec::as_slice).unwrap_or_default();
+        if let Some(value) = &child.declared_parent {
+            // 只在同一根目录枚举出的普通子日志中找父会话；Lineage 统一拒绝环路。
+            let Some(parent) = value.as_str().filter(|id| valid_agent_id(id) && *id != child.id) else { continue };
+            let Some(parent_depth) = depths.get(parent) else { continue };
+            if child.spawn_depth.is_some_and(|depth| {
+                depth <= 1 || parent_depth.is_some_and(|parent| parent.checked_add(1) != Some(depth))
+            }) {
+                continue;
+            }
+            // 分叉日志可复制调用；只要显式父会话也持有该调用，副本不构成冲突。
+            if !matches.iter().any(|id| id == parent) && matches.iter().any(|id| id != &child.id) {
+                continue;
+            }
+            child.parent = Parent::Child(parent.to_owned());
+            continue;
+        }
         if child.missing_sidecar && spawn_callers.iter().any(|id| id != &child.id) {
             child.parent = Parent::Unknown;
         }
         if child.parent != Parent::Unknown {
             continue;
         }
-        if let Some(parent) = child.tool_use_id.as_ref().and_then(|id| callers.get(id)).and_then(Option::as_ref).filter(|id| **id != child.id) {
-            child.parent = Parent::Child(parent.clone());
+        if let [parent] = matches {
+            if parent != &child.id {
+                child.parent = Parent::Child(parent.clone());
+            }
         }
     }
 }
@@ -263,21 +292,21 @@ fn cached_spawn_calls(path: &Path) -> Result<SpawnCalls, String> {
 }
 
 /// 删除范围必须基于完整读取的子会话目录。
-fn complete_children(project: &Path, root_id: &str) -> Result<Vec<Child>, String> {
+fn complete_children(project: &Path, root_id: &str, opts: FamilyOptions) -> Result<Vec<Child>, String> {
     let mut warnings = Vec::new();
-    let children = children(project, root_id, &mut warnings);
+    let children = children(project, root_id, opts, &mut warnings);
     if warnings.is_empty() { Ok(children) } else { Err(warnings.join("；")) }
 }
 
 /// 根会话的状态目录整体移入废纸篓前，逐个复核其中子会话日志的身份。
-pub(super) fn verified_logs(project: &Path, root_id: &str) -> Result<Vec<(String, PathBuf)>, String> {
-    complete_children(project, root_id)?.iter()
+pub(super) fn verified_logs(project: &Path, root_id: &str, opts: FamilyOptions) -> Result<Vec<(String, PathBuf)>, String> {
+    complete_children(project, root_id, opts)?.iter()
         .map(|child| child.verify(project).map(|(log, _)| (child.session_id(), log)))
         .collect()
 }
 
-pub(super) fn trash_plan(project: &Path, root_id: &str, id: &str) -> Result<TrashPlan, String> {
-    let group = complete_children(project, root_id)?;
+pub(super) fn trash_plan(project: &Path, root_id: &str, id: &str, opts: FamilyOptions) -> Result<TrashPlan, String> {
+    let group = complete_children(project, root_id, opts)?;
     if group.iter().any(|child| child.parent == Parent::Unknown) {
         return Err("无法确认项目内嵌套子会话的父子关系，已中止删除".into());
     }
@@ -291,4 +320,108 @@ pub(super) fn trash_plan(project: &Path, root_id: &str, id: &str) -> Result<Tras
         plan.targets.extend(sidecar);
     }
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::claude_family::{catalog, read_session};
+    use serde_json::json;
+    use std::fs;
+
+    fn fixture_log(project: &Path, root: &str, id: &str, meta: Value, calls: &[&str]) {
+        let path = child_log(project, root, id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut content = vec![json!({"type":"text","text":"Fixture response"})];
+        content.extend(calls.iter().map(|call| json!({"type":"tool_use","name":"Agent","id":call})));
+        fs::write(&path, format!("{}\n", json!({"type":"assistant", "sessionId":root, "agentId":id,
+            "version":"2.1.233", "message":{"content":content}}))).unwrap();
+        fs::write(sidecar(&path), meta.to_string()).unwrap();
+    }
+
+    #[test]
+    fn claude_explicit_parent_resolves_fork_with_inherited_call_without_changing_qoder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fixture_log(&project, "aaaa", "worker", json!({"spawnDepth":1}), &["call_fork", "call_legacy"]);
+        fixture_log(&project, "aaaa", "fork", json!({"isFork":true,"spawnDepth":2,"parentAgentId":"worker","toolUseId":"call_fork"}), &["call_fork"]);
+        fixture_log(&project, "aaaa", "legacy", json!({"spawnDepth":2,"toolUseId":"call_legacy"}), &[]);
+        fixture_log(&project, "aaaa", "peer", json!({"spawnDepth":1}), &[]);
+        fs::write(project.join("aaaa.jsonl"), r#"{"type":"user","sessionId":"aaaa","message":{"content":"Root task"}}"#).unwrap();
+
+        for (opts, expected) in [(FamilyOptions::CLAUDE, Some("worker")), (FamilyOptions::QODER, None)] {
+            let catalog = catalog(tmp.path(), opts, false, &|| false).unwrap();
+            let row = catalog.sessions.iter().find(|meta| meta.session_id == "subagent:aaaa:fork").unwrap();
+            let relation = row.subagent.as_ref().unwrap();
+            assert_eq!(relation.parent_id.as_deref(), expected);
+            assert_eq!(relation.orphan, expected.is_none());
+            let detail = read_session(tmp.path(), "project", &row.session_id, opts).unwrap();
+            assert_eq!(detail.meta.subagent, row.subagent);
+            let legacy = catalog.sessions.iter().find(|meta| meta.session_id == "subagent:aaaa:legacy").unwrap();
+            assert_eq!(legacy.subagent.as_ref().unwrap().parent_id.as_deref(), Some("worker"));
+        }
+
+        let plan = trash_plan(&project, "aaaa", "worker", FamilyOptions::CLAUDE).unwrap();
+        assert_eq!(plan.sessions.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["subagent:aaaa:worker", "subagent:aaaa:fork", "subagent:aaaa:legacy"]);
+        assert!(plan.targets.iter().all(|path| path.parent().is_some_and(|dir| dir.ends_with("aaaa/subagents"))));
+        assert!(trash_plan(&project, "aaaa", "worker", FamilyOptions::QODER).is_err());
+    }
+
+    #[test]
+    fn claude_invalid_or_conflicting_explicit_parent_stays_orphan_without_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fixture_log(&project, "aaaa", "worker", json!({"spawnDepth":1}), &["call_legacy"]);
+        fixture_log(&project, "aaaa", "peer", json!({"spawnDepth":1}), &[]);
+        fixture_log(&project, "bbbb", "cross-root", json!({"spawnDepth":1}), &[]);
+        for (id, parent, depth) in [
+            ("different-caller", json!("peer"), 2),
+            ("self", json!("self"), 2),
+            ("outside-root", json!("cross-root"), 2),
+            ("illegal-id", json!("../worker"), 2),
+            ("invalid-type", json!(42), 2),
+            ("depth-mismatch", json!("worker"), 3),
+        ] {
+            fixture_log(&project, "aaaa", id, json!({"spawnDepth":depth,"parentAgentId":parent,"toolUseId":"call_legacy"}), &[]);
+            let detail = read_session(tmp.path(), "project", &child_id("aaaa", id), FamilyOptions::CLAUDE).unwrap();
+            let relation = detail.meta.subagent.unwrap();
+            assert!(relation.orphan && relation.parent.is_none(), "{id}");
+        }
+        let error = trash_plan(&project, "aaaa", "worker", FamilyOptions::CLAUDE).unwrap_err();
+        assert!(error.contains("无法确认项目内嵌套子会话的父子关系"), "{error}");
+    }
+
+    #[test]
+    fn claude_explicit_parent_cycle_is_unlinked_and_cannot_be_deleted_as_a_subtree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        for (id, parent) in [("a", "b"), ("b", "a")] {
+            fixture_log(&project, "aaaa", id, json!({"parentAgentId":parent}), &[]);
+        }
+        for id in ["a", "b"] {
+            let detail = read_session(tmp.path(), "project", &child_id("aaaa", id), FamilyOptions::CLAUDE).unwrap();
+            let relation = detail.meta.subagent.unwrap();
+            assert!(relation.orphan && relation.parent.is_none(), "{id}");
+            let error = trash_plan(&project, "aaaa", id, FamilyOptions::CLAUDE).unwrap_err();
+            assert!(error.contains("父子关系存在冲突"), "{error}");
+        }
+    }
+
+    #[test]
+    fn actual_claude_fork_parent_if_requested() {
+        let Some(path) = std::env::var_os("ASM_TEST_CLAUDE_FORK_LOG").map(PathBuf::from) else { return };
+        let state = path.parent().unwrap().parent().unwrap();
+        let project = state.parent().unwrap();
+        let base = project.parent().unwrap();
+        let root = state.file_name().unwrap().to_str().unwrap();
+        let id = path.file_stem().unwrap().to_str().unwrap().strip_prefix("agent-").unwrap();
+        let meta = read_metadata(&sidecar(&path)).unwrap().unwrap();
+        let declared = meta.parent_agent_id.as_ref().and_then(Value::as_str).expect("Fixture needs parentAgentId");
+        let detail = read_session(base, project.file_name().unwrap().to_str().unwrap(), &child_id(root, id), FamilyOptions::CLAUDE).unwrap();
+        let relation = detail.meta.subagent.unwrap();
+        assert_eq!(relation.parent_id.as_deref(), Some(declared));
+        assert!(!relation.orphan);
+        assert_eq!(relation.parent.unwrap().session_id, child_id(root, declared));
+    }
 }
