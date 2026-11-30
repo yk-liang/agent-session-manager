@@ -9,6 +9,7 @@ export interface AgentInfo {
   resumeEntrypoint?: string;
   dataDir: string | null;
   deletePolicy: "trash" | "permanent" | "readOnly";
+  supportsEmptySessionCleanup?: boolean;
 }
 
 export interface SessionRef {
@@ -69,6 +70,19 @@ export interface CatalogFilter {
 export interface SessionDeleteFailure {
   session: SessionMeta;
   error: string;
+}
+
+export interface EmptySessionTarget extends SessionRef {
+  revision: string;
+}
+
+export interface EmptySessionPreviewTarget extends EmptySessionTarget {
+  reason: string;
+  modifiedAt: string | null;
+}
+
+export interface EmptySessionCandidate extends SessionMeta, EmptySessionPreviewTarget {
+  displayProject: string;
 }
 
 export interface ConversationSearchHit extends SessionRef {

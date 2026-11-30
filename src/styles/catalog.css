@@ -109,6 +109,7 @@
 }
 
 .session-list-filters { display: flex; gap: 8px; white-space: nowrap; }
+.session-list-actions { display: flex; gap: 6px; margin-left: auto; white-space: nowrap; }
 .batch-toolbar { padding: 10px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .batch-status { font-size: 12px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
 .batch-actions { display: flex; justify-content: space-between; gap: 8px; }
@@ -162,6 +163,13 @@
 }
 
 .batch-targets { max-height: 220px; overflow-y: auto; overflow-wrap: anywhere; }
+.empty-cleanup-body { overflow-wrap: anywhere; }
+.empty-cleanup-note { color: var(--text-dim); font-size: var(--text-meta); }
+.empty-cleanup-targets summary { cursor: pointer; }
+.empty-cleanup-targets .batch-targets { list-style: none; padding-left: 0; }
+.empty-cleanup-targets .session-card-selection { padding: 4px 0; }
+.empty-cleanup-entry { min-width: 0; }
+.empty-cleanup-body .read-diagnostics { margin-top: 10px; }
 
 /* 会话位置分两行：目录在上，等宽的会话 ID 在下。 */
 

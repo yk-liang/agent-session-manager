@@ -38,7 +38,7 @@ export function sourceSession(sourceId: string, session: SessionMeta): SessionMe
   };
 }
 
-export interface SourceCatalogs { revision: number; sources: Record<string, Catalog> }
+export interface SourceCatalogs { revision?: number; sources: Record<string, Catalog> }
 
 /** 先标记物理来源，再合并目录；父节点和项目归属引用也可能在两版间重名。 */
 export function mergeSourceCatalogs({ revision, sources }: SourceCatalogs): Catalog {

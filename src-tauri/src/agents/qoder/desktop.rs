@@ -2,7 +2,7 @@
 use crate::agents::SessionMeta;
 use rusqlite::{params_from_iter, Connection, OpenFlags};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     time::Duration,
 };
@@ -93,6 +93,37 @@ fn read_titles(path: &Path, sessions: &[SessionMeta]) -> Result<HashMap<String, 
         Ok(titles)
     };
     read().map_err(|error| error.to_string())
+}
+
+/// 桌面库里已有身份、派生关系、消息或活跃请求的会话都不参与本地日志清理。
+pub(super) fn protected_sessions(path: Option<&Path>) -> Result<HashSet<String>, String> {
+    let Some(path) = path else { return Ok(HashSet::new()); };
+    if !crate::agents::present(path)? { return Ok(HashSet::new()); }
+    crate::agents::scanning::sqlite_snapshot(path, |db| {
+        let mut columns = db.prepare("PRAGMA table_info(chat_sessions)")?;
+        let columns = columns.query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<HashSet<_>, _>>()?;
+        let mut ids = HashSet::new();
+        let mut collect = |sql: &str| -> rusqlite::Result<()> {
+            let mut query = db.prepare(sql)?;
+            for id in query.query_map([], |row| row.get::<_, Option<String>>(0))? {
+                ids.extend(id?);
+            }
+            Ok(())
+        };
+        collect("SELECT DISTINCT session_id FROM chat_sessions")?;
+        if columns.contains("origin_session_id") { collect("SELECT DISTINCT origin_session_id FROM chat_sessions")?; }
+        if columns.contains("owner_session_id") { collect("SELECT DISTINCT owner_session_id FROM chat_sessions")?; }
+        for (table, sql) in [
+            ("chat_session_messages", "SELECT DISTINCT session_id FROM chat_session_messages"),
+            ("chat_session_active_turns", "SELECT DISTINCT session_id FROM chat_session_active_turns"),
+        ] {
+            if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = ?1)", [table], |row| row.get::<_, bool>(0))? {
+                collect(sql)?;
+            }
+        }
+        Ok(ids)
+    }).map_err(|error| format!("无法核对 Qoder 桌面会话库 {path:?}，已保留该来源的会话：{error}"))
 }
 
 #[cfg(test)]

@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use super::claude_family::{self, FamilyOptions};
-use super::deletion::{Outcome, PreserveUsage};
+use super::deletion::{EmptySessionCleanup, Outcome, PreserveUsage};
 use super::{shell_quote, AgentSource, ConfigFile, SessionDetail};
 
 mod cli;
 mod desktop;
+mod empty;
 mod grouping;
 
 const OPTS: FamilyOptions = FamilyOptions::QODER;
@@ -143,6 +144,9 @@ impl AgentSource for QoderSource {
     }
     fn search_events(&self, meta: &super::SessionMeta) -> Result<Vec<serde_json::Value>, String> {
         claude_family::search_events(&self.projects_dir(), &meta.project_dir, meta, OPTS)
+    }
+    fn empty_session_cleanup(&self) -> Option<&dyn EmptySessionCleanup> {
+        Some(self)
     }
     fn delete_sessions(
         &self,

@@ -26,7 +26,7 @@ pub use scanning::{
     degraded_message, for_each_jsonl_line, open_jsonl, read_dir_warned, ParseOutcome,
 };
 
-use deletion::{DeletePolicy, Outcome, PreserveUsage};
+use deletion::{DeletePolicy, EmptySessionCleanup, Outcome, PreserveUsage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -265,6 +265,7 @@ pub struct AgentInfo {
     pub data_dir: Option<String>,
     /// 会话删除策略。
     pub delete_policy: DeletePolicy,
+    pub supports_empty_session_cleanup: bool,
 }
 
 /// 相对 data_dir 的监听描述，不包含读取会话或识别 Agent 的逻辑。
@@ -327,6 +328,9 @@ pub trait AgentSource: Send + Sync {
     /// 会话删除策略，默认移入废纸篓。
     fn delete_policy(&self) -> DeletePolicy {
         DeletePolicy::Trash
+    }
+    fn empty_session_cleanup(&self) -> Option<&dyn EmptySessionCleanup> {
+        None
     }
     /// 数据目录（会话存储的根）
     fn data_dir(&self) -> Option<PathBuf>;
@@ -473,6 +477,7 @@ pub fn list_agents() -> Vec<AgentInfo> {
                 resume_entrypoint: s.resume_entrypoint(),
                 data_dir: s.data_dir().map(|p| p.to_string_lossy().to_string()),
                 delete_policy: s.delete_policy(),
+                supports_empty_session_cleanup: s.empty_session_cleanup().is_some(),
             }
         })
         .collect()

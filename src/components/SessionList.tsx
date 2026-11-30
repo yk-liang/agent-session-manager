@@ -43,6 +43,7 @@ interface Props {
   onToggleBatch: () => void;
   onToggleAll: () => void;
   onDeleteSelected: () => void;
+  onCleanupEmpty?: () => void;
   disabled: boolean;
   loading: boolean;
   refreshing: boolean;
@@ -86,6 +87,7 @@ export default function SessionList({
   onToggleBatch,
   onToggleAll,
   onDeleteSelected,
+  onCleanupEmpty,
   disabled,
   loading,
   refreshing,
@@ -167,9 +169,14 @@ export default function SessionList({
             )}
           </div>
           {agent && agent.deletePolicy !== "readOnly" && (
-            <button type="button" onClick={onToggleBatch} disabled={disabled || busy || searchPending || (!batchMode && deletableKeys.size === 0)}>
-              {batchMode ? "完成" : "批量管理"}
-            </button>
+            <div className="session-list-actions">
+              {onCleanupEmpty && <button type="button" onClick={onCleanupEmpty}
+                disabled={disabled || busy || batchMode || !!search.trim()}
+                title={search.trim() ? "清空搜索后可清理空会话" : undefined}>清理空会话</button>}
+              <button type="button" onClick={onToggleBatch} disabled={disabled || busy || searchPending || (!batchMode && deletableKeys.size === 0)}>
+                {batchMode ? "完成" : "批量管理"}
+              </button>
+            </div>
           )}
         </div>
       </div>

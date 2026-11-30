@@ -1,6 +1,6 @@
 //! 批量删除会话：Adapter 一次确认整批删除范围，每项删除前保存并复核用量，再按 Agent 的方式批量执行。
 use super::search::SessionRef;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -26,6 +26,43 @@ pub struct DeletionFailure {
 pub struct SessionDeletion {
     pub removed: Vec<SessionRef>,
     pub failures: Vec<DeletionFailure>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct EmptySessionTarget {
+    #[serde(flatten)]
+    pub session: SessionRef,
+    /// 由 Adapter 生成，确认后只能删除与预览版本一致的会话。
+    pub revision: String,
+}
+
+/// 预览时提供可供用户核对的依据。执行清理只接收上面的身份和版本。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmptySessionPreviewTarget {
+    #[serde(flatten)]
+    pub target: EmptySessionTarget,
+    pub reason: &'static str,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct EmptySessionPreview {
+    /// 本次扫描识别出的空会话保留目录归属；仅 targets 中的会话可清理。
+    pub catalog: super::Catalog,
+    pub targets: Vec<EmptySessionPreviewTarget>,
+}
+
+/// 判空和源数据版本由各 Agent 负责；预览区分空会话和通过清理核验的目标。
+/// 执行必须重新确认身份、空会话状态及实际删除范围，不能回退到普通删除。
+pub trait EmptySessionCleanup {
+    fn preview(&self) -> Result<EmptySessionPreview, String>;
+    fn delete(
+        &self,
+        sessions: &[EmptySessionTarget],
+        preserve: &mut dyn PreserveUsage,
+        outcome: &mut Outcome<'_>,
+    ) -> Result<(), String>;
 }
 
 /// 复核删除目标的日志仍与保存用量时一致。
@@ -117,6 +154,17 @@ pub fn trash(
     preserve: &mut dyn PreserveUsage,
     outcome: &mut Outcome<'_>,
 ) -> Result<(), String> {
+    trash_checked(sessions, plan, || Ok(|_: &SessionRef| Ok(())), preserve, outcome)
+}
+
+/// 可在实际移入废纸篓前额外读取一次共享索引，按项排除已经不符合条件的会话。
+pub(super) fn trash_checked<C: Fn(&SessionRef) -> Result<(), String>>(
+    sessions: &[SessionRef],
+    plan: impl Fn(&SessionRef) -> Result<TrashPlan, String>,
+    final_check: impl FnOnce() -> Result<C, String>,
+    preserve: &mut dyn PreserveUsage,
+    outcome: &mut Outcome<'_>,
+) -> Result<(), String> {
     let mut planned = Vec::new();
     for session in sessions {
         match plan(session).and_then(|scope| Ok((preserve.save(&scope.targets)?, scope))) {
@@ -135,8 +183,13 @@ pub fn trash(
             false
         }
     });
-    // 最后只比对文件版本，不再重新解析日志。
-    planned.retain(|(session, _, unchanged)| unchanged().map_err(|error| outcome.fail(session, error)).is_ok());
+    if planned.is_empty() {
+        return Ok(());
+    }
+    let check = final_check()?;
+    // 最后只比对共享索引与文件版本，不再重新解析日志。
+    planned.retain(|(session, _, unchanged)| check(session).and_then(|()| unchanged())
+        .map_err(|error| outcome.fail(session, error)).is_ok());
     if planned.is_empty() {
         return Ok(());
     }

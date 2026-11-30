@@ -8,6 +8,7 @@ import AgentSwitcher from "./components/AgentSwitcher";
 import SessionList from "./components/SessionList";
 import SessionDetailView from "./components/SessionDetail";
 import SessionDeleteDialog, { type SessionDeletion, type SessionDeleteTarget } from "./components/SessionDeleteDialog";
+import EmptySessionCleanupDialog from "./components/EmptySessionCleanupDialog";
 import BatchDeleteProgress from "./components/BatchDeleteProgress";
 import TerminalActionsProvider from "./components/TerminalActionsProvider";
 import ConfigPanel from "./components/ConfigPanel";
@@ -26,7 +27,7 @@ import { useSessionCatalog, useSessionCounts } from "./useSessionCatalog";
 import { catalogFilterFor, DEFAULT_CATALOG_FILTER } from "./catalogCache";
 import { useUiPreference } from "./useUiPreference";
 import type { SessionReading } from "./sessionContent";
-import type { AgentInfo, CatalogFilter, ConfigActivity, ConversationSearchTarget, SessionDeleteFailure, SessionDetail, SessionMeta } from "./types";
+import type { AgentInfo, CatalogFilter, ConfigActivity, ConversationSearchTarget, EmptySessionCandidate, SessionDeleteFailure, SessionDetail, SessionMeta } from "./types";
 
 const NO_SESSIONS: SessionMeta[] = [];
 const NO_AGENTS: AgentInfo[] = [];
@@ -42,8 +43,11 @@ type Tab = "sessions" | "config" | "usage";
 
 type SessionOperation =
   | { kind: "confirmDelete"; request: SessionDeletion }
+  | { kind: "previewEmpty"; agent: AgentInfo; project: string | null; scopeLabel: string }
   | { kind: "delete"; progress: { completed: number; total: number } | null }
   | { kind: "archive" };
+
+type DeletionRequest = SessionDeletion | { mode: "empty"; agent: AgentInfo; sessions: EmptySessionCandidate[] };
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("sessions");
@@ -472,10 +476,17 @@ export default function App() {
     requestDeletion({ mode: "batch", sessions: roots.map(row => row.session) });
   };
 
-  const confirmDeletion = async () => {
-    if (operation?.kind !== "confirmDelete" || mutationRunning.current) return;
-    const { agent, sessions: targets, mode } = operation.request;
-    const batch = mode === "batch";
+  const requestEmptyCleanup = currentAgent?.supportsEmptySessionCleanup && currentAgent.deletePolicy !== "readOnly" ? () => {
+    if (sessionActionsBusy || batchBusy || batchMode || query || mutationRunning.current) return;
+    const scopeLabel = selectedProject === null ? "全部会话"
+      : sidebarGroups.find(group => group.dirName === selectedProject)?.displayPath ?? selectedProject;
+    setOperation({ kind: "previewEmpty", agent: currentAgent, project: selectedProject, scopeLabel });
+  } : undefined;
+
+  const executeDeletion = async (request: DeletionRequest) => {
+    if (mutationRunning.current || !request.sessions.length) return;
+    const { agent, sessions: targets, mode } = request;
+    const batch = mode !== "single";
     const total = targets.length;
     const useNativeGuard = isTauri();
     mutationRunning.current = true;
@@ -489,11 +500,14 @@ export default function App() {
       }
       if (batch) setBatchFailures([]);
       // 进度经通道推送，可能晚于删除结果到达，只更新本次仍在进行的删除。
-      const result = await api.deleteSessions(agent.id, targets, completed => {
+      const onProgress = (completed: number) => {
         if (batch && run === deleteRun.current) {
           setOperation(current => current?.kind === "delete" ? { kind: "delete", progress: { completed, total } } : current);
         }
-      }).catch(error => ({ removed: [], failures: targets.map(session => ({ session, error: String(error) })) }));
+      };
+      const result = await (request.mode === "empty" ? api.deleteEmptySessions(agent.id, request.sessions, onProgress)
+        : api.deleteSessions(agent.id, targets, onProgress))
+        .catch(error => ({ removed: [], failures: targets.map(session => ({ session, error: String(error) })) }));
       const requested = new Map(targets.map(session => [sessionKey(session), session]));
       const failures = result.failures.flatMap(({ session, error }) => {
         const meta = requested.get(sessionKey(session));
@@ -506,12 +520,12 @@ export default function App() {
       }
       const toTrash = agent.deletePolicy === "trash";
       if (batch) {
-        setCheckedSessionKeys(new Set(failures.map(({ session }) => sessionKey(session))));
+        if (mode !== "empty") setCheckedSessionKeys(new Set(failures.map(({ session }) => sessionKey(session))));
         setBatchFailures(failures);
         const completed = removed.size
-          ? `${removed.size} 个会话${toTrash ? "已移入废纸篓" : "已删除"}`
+          ? `${removed.size} 个${mode === "empty" ? "空会话" : "会话"}${toTrash ? "已移入废纸篓" : "已删除"}`
           : "";
-        const failed = failures.length ? `${failures.length} 项删除失败` : "";
+        const failed = failures.length ? mode === "empty" ? `${failures.length} 个空会话未清理` : `${failures.length} 项删除失败` : "";
         showToast([completed, failed].filter(Boolean).join("，"), failures.length > 0);
       } else if (failures.length) {
         showToast(failures[0].error, true);
@@ -602,6 +616,7 @@ export default function App() {
             onToggleBatch={toggleBatch}
             onToggleAll={toggleAll}
             onDeleteSelected={requestBatchDelete}
+            onCleanupEmpty={requestEmptyCleanup}
             disabled={sessionActionsBusy}
             loading={loading}
             refreshing={refreshing}
@@ -672,8 +687,13 @@ export default function App() {
 
       {operation?.kind === "confirmDelete" && <SessionDeleteDialog
         deletion={operation.request}
-        onConfirm={confirmDeletion}
+        onConfirm={() => void executeDeletion(operation.request)}
         onCancel={() => setOperation(current => current?.kind === "confirmDelete" ? null : current)}
+      />}
+      {operation?.kind === "previewEmpty" && <EmptySessionCleanupDialog
+        agent={operation.agent} project={operation.project} scopeLabel={operation.scopeLabel}
+        onConfirm={sessions => void executeDeletion({ mode: "empty", agent: operation.agent, sessions })}
+        onCancel={() => setOperation(current => current?.kind === "previewEmpty" ? null : current)}
       />}
       {batchDeleteProgress && <BatchDeleteProgress {...batchDeleteProgress} />}
       <div className={toast ? toast.error ? "toast error" : "toast" : undefined}

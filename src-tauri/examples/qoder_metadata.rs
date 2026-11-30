@@ -7,10 +7,17 @@ fn main() {
     let mut args = std::env::args().skip(1).peekable();
     let source_id = if args.next_if(|arg| arg == "--cn").is_some() { "qoder-cn" } else { "qoder" };
     let args: Vec<_> = args.collect();
+    let source = agents::find_source(source_id).unwrap();
+    if args.first().is_some_and(|arg| arg == "--empty-preview") {
+        let start = std::time::Instant::now();
+        let preview = source.empty_session_cleanup().unwrap().preview().expect("Empty session preview failed");
+        println!("{}", serde_json::json!({"source": source_id, "candidates": preview.targets.len(),
+            "warnings": preview.catalog.warnings.len(), "ms": start.elapsed().as_millis()}));
+        return;
+    }
     let id = args
         .first()
-        .expect("qoder_metadata [--cn] <session-id> [expected-title] [expected-model]");
-    let source = agents::find_source(source_id).unwrap();
+        .expect("qoder_metadata [--cn] --empty-preview | <session-id> [expected-title] [expected-model]");
     let catalog = source.catalog(false).expect("Catalog read failed");
     let sessions: Vec<_> = catalog
         .sessions

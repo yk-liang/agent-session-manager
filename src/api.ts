@@ -1,5 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { mergeSourceCatalogs, sessionsBySource, sourceRef, sourceSession, type SourceCatalogs } from "./sessionSources";
+import { catalogGroups } from "./sessionGroups";
+import { sessionKey } from "./utils";
 import type { TerminalApp, TerminalOptions, TerminalPreference } from "./terminal";
 import type {
   AgentInfo,
@@ -14,6 +16,9 @@ import type {
   ConfigChangePreview,
   ConfigActivity,
   ConversationSearchResult,
+  EmptySessionCandidate,
+  EmptySessionPreviewTarget,
+  EmptySessionTarget,
   SessionMeta,
   SessionRef,
 } from "./types";
@@ -90,18 +95,57 @@ export const cancelConversationSearch = () => invoke<void>("cancel_conversation_
 
 type DeleteResult = { removed: SessionRef[]; failures: { session: SessionRef; error: string }[] };
 
+interface EmptySessionPreviews {
+  grouped: boolean;
+  sources: Record<string, { catalog: Catalog; targets: EmptySessionPreviewTarget[] }>;
+  warnings: string[];
+}
+
+export async function previewEmptySessions(view: string, project: string | null) {
+  const preview = await invoke<EmptySessionPreviews>("preview_empty_sessions", { agent: view });
+  const sources = Object.entries(preview.sources);
+  const catalog = preview.grouped ? mergeSourceCatalogs({ sources: Object.fromEntries(sources.map(([id, result]) => [id, result.catalog])) })
+    : sources[0]?.[1].catalog;
+  if (!catalog) return { sessions: [], kept: 0, warnings: preview.warnings };
+
+  const verified = new Map(sources.flatMap(([id, result]) => result.targets.map(target => [sessionKey(sourceRef(id, target)), target] as const)));
+  const { groups, byGroup } = catalogGroups(catalog);
+  const sessions: EmptySessionCandidate[] = [];
+  let kept = 0;
+  for (const group of groups) {
+    if (project !== null && group.dirName !== project) continue;
+    for (const session of byGroup.get(group.dirName) ?? []) {
+      const target = verified.get(sessionKey(session));
+      if (target?.revision) {
+        const { revision, reason, modifiedAt } = target;
+        sessions.push({ ...session, revision, reason, modifiedAt, displayProject: group.displayPath });
+      } else {
+        kept++;
+      }
+    }
+  }
+  return { sessions, kept, warnings: [...preview.warnings, ...catalog.warnings] };
+}
+
+export const deleteSessions = (view: string, sessions: SessionRef[], onProgress: (settled: number) => void) =>
+  deleteBySource(view, sessions, onProgress, (agent, targets, progress) =>
+    invoke<DeleteResult>("delete_sessions", { agent, sessions: rawRefs(targets), progress }));
+
+export const deleteEmptySessions = (view: string, sessions: EmptySessionTarget[], onProgress: (settled: number) => void) =>
+  deleteBySource(view, sessions, onProgress, (agent, targets, progress) =>
+    invoke<DeleteResult>("delete_empty_sessions", { agent,
+      targets: targets.map(({ sessionId, projectDir, revision }) => ({ sessionId, projectDir, revision })), progress }));
+
 /** 各来源分批持有用量账本写锁；即使下一批失败，也保留已完成来源的结果。 */
-export async function deleteSessions(view: string, sessions: SessionRef[], onProgress: (settled: number) => void) {
+async function deleteBySource<T extends SessionRef>(view: string, sessions: T[], onProgress: (settled: number) => void,
+  run: (agent: string, targets: T[], progress: Channel<number>) => Promise<DeleteResult>) {
   const result: DeleteResult = { removed: [], failures: [] };
   let completed = 0;
   for (const [agent, targets] of sessionsBySource(view, sessions)) {
     const offset = completed;
     let settled = false;
     try {
-      const batch = await invoke<DeleteResult>("delete_sessions", {
-        agent, sessions: rawRefs(targets),
-        progress: new Channel<number>(count => { if (!settled) onProgress(offset + count); }),
-      });
+      const batch = await run(agent, targets, new Channel<number>(count => { if (!settled) onProgress(offset + count); }));
       for (const session of batch.removed) result.removed.push(sourceRef(agent, session));
       for (const failure of batch.failures) result.failures.push({ ...failure, session: sourceRef(agent, failure.session) });
     } catch (error) {

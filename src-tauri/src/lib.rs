@@ -10,6 +10,8 @@ pub fn run_usage_collector_if_requested() -> Option<i32> {
 
 use agents::profiles::workspace::{ChangeKind, ChangePreview, Validation, Workspace};
 use agents::profiles::{CurrentConfig, ProfileSummary};
+use agents::deletion::{EmptySessionPreview, EmptySessionTarget, Outcome, PreserveUsage, SessionDeletion};
+use agents::search::SessionRef;
 use agents::{AgentInfo, CatalogFilter, SessionDetail};
 use session_catalog::{CatalogView, SessionCatalogs, Snapshot};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -368,27 +370,67 @@ async fn read_session(
     }).await
 }
 
-#[tauri::command]
-async fn delete_sessions(
-    agent: String,
-    sessions: Vec<agents::search::SessionRef>,
+fn apply_session_deletion(
+    agent: &str,
+    sessions: &[SessionRef],
     progress: tauri::ipc::Channel<usize>,
-) -> Result<agents::deletion::SessionDeletion, String> {
+    delete: impl FnOnce(&dyn agents::AgentSource, &mut dyn PreserveUsage, &mut Outcome<'_>) -> Result<(), String>,
+) -> SessionDeletion {
+    let report = |settled| { let _ = progress.send(settled); };
+    let mut outcome = Outcome::new(sessions, &report);
+    let result = agents::find_source(agent).and_then(|source| {
+        let mut usage = usage::preserve_for_deletion(agent)?;
+        delete(source.as_ref(), &mut usage, &mut outcome)
+    });
+    if let Err(error) = result { outcome.fail_rest(&error); }
+    outcome.finish()
+}
+
+#[tauri::command]
+async fn delete_sessions(agent: String, sessions: Vec<SessionRef>, progress: tauri::ipc::Channel<usize>) -> Result<SessionDeletion, String> {
+    run_backend(move || Ok(apply_session_deletion(&agent, &sessions, progress, |source, usage, outcome| {
+        source.delete_sessions(&sessions, usage, outcome)
+    }))).await
+}
+
+#[derive(Default, serde::Serialize)]
+struct EmptySessionPreviews {
+    grouped: bool,
+    sources: std::collections::BTreeMap<&'static str, EmptySessionPreview>,
+    warnings: Vec<String>,
+}
+
+#[tauri::command]
+async fn preview_empty_sessions(agent: String) -> Result<EmptySessionPreviews, String> {
     run_backend(move || {
-        let report = |settled| {
-            let _ = progress.send(settled);
-        };
-        let mut outcome = agents::deletion::Outcome::new(&sessions, &report);
-        let result = agents::find_source(&agent).and_then(|source| {
-            let mut usage = usage::preserve_for_deletion(&agent)?;
-            source.delete_sessions(&sessions, &mut usage, &mut outcome)
-        });
-        if let Err(error) = result {
-            outcome.fail_rest(&error);
+        let sources = agents::session_sources(&agent, true)?;
+        let mut previews = EmptySessionPreviews { grouped: sources.len() > 1, ..Default::default() };
+        let mut supported = false;
+        for source in sources {
+            let Some(cleanup) = source.empty_session_cleanup() else { continue; };
+            supported = true;
+            match cleanup.preview() {
+                Ok(preview) => { previews.sources.insert(source.id(), preview); }
+                Err(error) => previews.warnings.push(format!("{}：{error}", source.display_name())),
+            }
         }
-        Ok(outcome.finish())
-    })
-    .await
+        if !supported { return Err("该 Agent 暂不支持清理空会话".into()); }
+        Ok(previews)
+    }).await
+}
+
+#[tauri::command]
+async fn delete_empty_sessions(
+    agent: String,
+    targets: Vec<EmptySessionTarget>,
+    progress: tauri::ipc::Channel<usize>,
+) -> Result<SessionDeletion, String> {
+    run_backend(move || {
+        let sessions: Vec<_> = targets.iter().map(|target| target.session.clone()).collect();
+        Ok(apply_session_deletion(&agent, &sessions, progress, |source, usage, outcome| {
+            source.empty_session_cleanup().ok_or("该 Agent 暂不支持清理空会话")?.delete(&targets, usage, outcome)
+        }))
+    }).await
 }
 
 #[tauri::command]
@@ -654,6 +696,8 @@ pub fn run() {
             cancel_conversation_search,
             read_session,
             delete_sessions,
+            preview_empty_sessions,
+            delete_empty_sessions,
             set_session_archived,
             resume_command,
             resume_in_terminal,
