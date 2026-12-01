@@ -8,13 +8,16 @@ const APP_EXECUTABLES: &[&str] = &[
     "Contents/Resources/codex-cli/bin/codex",
 ];
 
-pub(super) fn executables() -> Vec<PathBuf> {
-    let mut paths: Vec<_> = find_executable("codex").into_iter().collect();
+pub(super) fn executables(prefer_bundled: bool) -> Vec<PathBuf> {
+    let cli = find_executable("codex");
+    let mut paths = Vec::new();
+    if !prefer_bundled { paths.extend(cli.iter().cloned()); }
     let home = dirs::home_dir();
     if let Some(home) = &home {
         paths.extend(app_executables(&home.join("Applications")));
     }
     paths.extend(app_executables(Path::new("/Applications")));
+    if prefer_bundled { paths.extend(cli); }
     if let Some(home) = &home {
         for directory in [".vscode", ".vscode-insiders"] {
             paths.extend(extension_executables(

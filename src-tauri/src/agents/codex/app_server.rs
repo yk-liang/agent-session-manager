@@ -37,7 +37,7 @@ pub(super) enum UpdateError {
 
 pub(super) fn update(home: &Path, action: ThreadAction, project: &str, id: &str) -> Result<(), String> {
     let deadline = Instant::now() + REQUEST_TIMEOUT;
-    Connection::open(home, &|_| Ok(()), Some(deadline))?.run(|server| {
+    Connection::open(home, &|_| Ok(()), Some(deadline), false)?.run(|server| {
         server.read_thread(project, id)?;
         server.mutate(action, id)
     })
@@ -60,8 +60,9 @@ impl<'a> Connection<'a> {
         home: &'a Path,
         check: &'a dyn Fn(&mut AppServer) -> Result<(), UpdateError>,
         deadline: Option<Instant>,
+        prefer_bundled: bool,
     ) -> Result<Self, String> {
-        let mut candidates = runtime::executables().into_iter();
+        let mut candidates = runtime::executables(prefer_bundled).into_iter();
         let mut unavailable = Vec::new();
         let server = start(home, check, deadline, &mut candidates, &mut unavailable)?;
         Ok(Self { home, check, deadline, candidates, unavailable, server })
@@ -166,18 +167,34 @@ impl AppServer {
 
     /// 确认线程身份和所属项目与目录扫描一致，返回 App Server 记录的日志路径。
     pub fn read_thread(&mut self, project: &str, id: &str) -> Result<Option<String>, UpdateError> {
-        let thread = self.request("thread/read", json!({"threadId": id, "includeTurns": false}))
+        let thread = self.verified_thread(project, id)?;
+        Ok(thread.get("path").and_then(Value::as_str).map(str::to_owned))
+    }
+
+    pub fn read_unloaded_thread(&mut self, project: &str, id: &str) -> Result<String, UpdateError> {
+        let thread = self.verified_thread(project, id)?;
+        if thread.pointer("/status/type").and_then(Value::as_str) != Some("notLoaded") {
+            return Err(UpdateError::Operation("无法确认 Codex 会话未加载，已保留".into()));
+        }
+        thread.get("path").and_then(Value::as_str).filter(|path| Path::new(path).is_absolute())
+            .map(str::to_owned)
+            .ok_or_else(|| UpdateError::Operation("Codex 未返回可核验的会话日志路径，已保留".into()))
+    }
+
+    fn verified_thread(&mut self, project: &str, id: &str) -> Result<Value, UpdateError> {
+        let mut reply = self.request("thread/read", json!({"threadId": id, "includeTurns": false}))
             .map_err(|error| match error {
                 ResponseError::Rejected(message) => UpdateError::Operation(message),
                 other => other.preflight(),
             })?;
-        let cwd = thread.pointer("/thread/cwd").and_then(Value::as_str);
-        if thread.pointer("/thread/id").and_then(Value::as_str) != Some(id)
+        let thread = reply.get_mut("thread").map(Value::take).unwrap_or_default();
+        let cwd = thread.get("cwd").and_then(Value::as_str);
+        if thread.get("id").and_then(Value::as_str) != Some(id)
             || cwd.map(escape_cwd).as_deref().unwrap_or("-unknown") != project
         {
             return Err(UpdateError::Operation("Codex 会话身份或所属项目已变化，请刷新列表后重试".into()));
         }
-        Ok(thread.pointer("/thread/path").and_then(Value::as_str).map(str::to_owned))
+        Ok(thread)
     }
 
     pub fn mutate(&mut self, action: ThreadAction, id: &str) -> Result<(), UpdateError> {

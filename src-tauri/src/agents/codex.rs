@@ -9,6 +9,7 @@ mod context;
 mod context_tests;
 pub(crate) mod deferred;
 mod deletion;
+mod empty;
 mod exec;
 mod history;
 #[cfg(test)]
@@ -29,7 +30,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::deletion::{DeletePolicy, Outcome, PreserveUsage};
+use super::deletion::{DeletePolicy, EmptySessionCleanup, Outcome, PreserveUsage};
 use super::{AgentSource, CatalogFilter, ConfigFile, SessionDetail, SessionMeta};
 use app_server::ThreadAction;
 pub use thread::ThreadMeta;
@@ -74,6 +75,8 @@ fn escape_cwd(cwd: &str) -> String {
 #[derive(Clone)]
 struct ParsedRollout {
     session_id: String,
+    /// 两个身份字段不一致时，清理也要保留别名可能指向的会话。
+    conflicting_session_id: Option<String>,
     cwd: Option<String>,
     version: Option<String>,
     git_branch: Option<String>,
@@ -87,6 +90,8 @@ struct ParsedRollout {
     paginated: bool,
     history_base: Option<history::HistoryBase>,
     forked_from: Option<String>,
+    /// 侧边会话依赖的线程；即使主索引未登记也不能清理该线程。
+    attached_to: Option<String>,
     attached_thread: bool,
     /// 子智能体分叉时，序号小于该值的记录是复制来的父会话上下文。
     fork_start: Option<u64>,
@@ -236,6 +241,7 @@ fn read_rollout(
 
     let mut parsed = ParsedRollout {
         session_id: String::new(),
+        conflicting_session_id: None,
         cwd: None,
         version: None,
         git_branch: None,
@@ -247,6 +253,7 @@ fn read_rollout(
         paginated: false,
         history_base: None,
         forked_from: None,
+        attached_to: None,
         attached_thread: false,
         fork_start: None,
         inherited: 0,
@@ -480,12 +487,11 @@ fn read_rollout(
         match rtype {
             "session_meta" => {
                 if let Some(p) = payload {
-                    parsed.session_id = p
-                        .get("id")
-                        .or_else(|| p.get("session_id"))
-                        .and_then(Value::as_str)
-                        .map(|s| s.to_string())
-                        .unwrap_or_default();
+                    let id = p.get("id");
+                    let alias = p.get("session_id");
+                    parsed.session_id = id.or(alias).and_then(Value::as_str).unwrap_or_default().to_owned();
+                    parsed.conflicting_session_id = alias.and_then(Value::as_str)
+                        .filter(|alias| *alias != parsed.session_id).map(str::to_owned);
                     parsed.git_branch = p.pointer("/git/branch").and_then(Value::as_str).map(str::to_owned);
                     parsed.cwd = p.get("cwd").and_then(Value::as_str).map(|s| s.to_string());
                     parsed.version = p
@@ -519,6 +525,7 @@ fn read_rollout(
                         .get("forked_from_id")
                         .and_then(Value::as_str)
                         .map(str::to_string);
+                    parsed.attached_to = p.get("attached_to_thread_id").and_then(Value::as_str).map(str::to_owned);
                     parsed.attached_thread = p.get("attached_thread").and_then(Value::as_bool).unwrap_or(false);
                     parsed.fork_start = p.get("subagent_history_start_ordinal").and_then(Value::as_u64);
                     if mode == ReadMode::Header {
@@ -912,6 +919,9 @@ impl AgentSource for CodexSource {
     }
     fn delete_policy(&self) -> DeletePolicy {
         DeletePolicy::Permanent
+    }
+    fn empty_session_cleanup(&self) -> Option<&dyn EmptySessionCleanup> {
+        Some(self)
     }
     fn supports_archive(&self) -> bool {
         true

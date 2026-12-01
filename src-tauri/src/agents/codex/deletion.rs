@@ -1,10 +1,11 @@
 //! 通过 App Server 永久删除 Codex 会话：一次扫描确认整批删除范围，在同一连接上逐个删除。
 use super::app_server::{AppServer, Connection, ThreadAction, UpdateError};
-use super::{escape_cwd, history, storage, thread, valid_thread_id};
-use crate::agents::deletion::{Outcome, PreserveUsage};
+use super::{empty, escape_cwd, history, storage, thread, valid_thread_id};
+use crate::agents::deletion::{EmptySessionTarget, Outcome, PreserveUsage};
 use crate::agents::workspace_groups::normalized;
 use crate::agents::{present, search::SessionRef, verify_within_root, TargetKind};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,27 +51,89 @@ pub(super) fn delete(
             Err(error) => outcome.fail(session, error),
         }
     }
+    run_native(home, &scopes, preserve, outcome, Guard::Ordinary)
+}
+
+pub(super) fn delete_empty(
+    home: &Path,
+    targets: &[EmptySessionTarget],
+    preserve: &mut dyn PreserveUsage,
+    outcome: &mut Outcome<'_>,
+) -> Result<(), String> {
+    if targets.is_empty() { return Ok(()); }
+    let index = Index::scan(&home.join("sessions"))?;
+    let reviewed: HashMap<_, _> = targets.iter().map(|target| (&target.session, target)).collect();
+    let guard = Guard::Empty(&reviewed);
+    let mut scopes = Vec::new();
+    for request in targets {
+        let session = &request.session;
+        match index.scope(session).and_then(|scope| {
+            guard.verify(home, &index, &scope)?;
+            Ok(scope)
+        }) {
+            Ok(scope) => scopes.push((session, scope)),
+            Err(error) => outcome.fail(session, error),
+        }
+    }
+    run_native(home, &scopes, preserve, outcome, guard)
+}
+
+/// 普通删除可以级联；空会话清理始终只允许删除已预览的独立单日志线程。
+#[derive(Clone, Copy)]
+enum Guard<'a> {
+    Ordinary,
+    Empty(&'a HashMap<&'a SessionRef, &'a EmptySessionTarget>),
+}
+
+impl Guard<'_> {
+    fn verify(self, home: &Path, index: &Index, scope: &Scope) -> Result<(), String> {
+        if let Self::Empty(reviewed) = self {
+            let session = &scope.targets[0].session;
+            let target = reviewed.get(session).ok_or(empty::NO_LONGER_EMPTY)?;
+            let path = index.empty_rollout_in(scope).ok_or(empty::NO_LONGER_EMPTY)?;
+            empty::recheck(home, path, target)?;
+        }
+        Ok(())
+    }
+}
+
+fn run_native(
+    home: &Path,
+    scopes: &[(&SessionRef, Scope)],
+    preserve: &mut dyn PreserveUsage,
+    outcome: &mut Outcome<'_>,
+    guard: Guard<'_>,
+) -> Result<(), String> {
     if scopes.is_empty() {
         return Ok(());
     }
+    let empty_only = matches!(guard, Guard::Empty(_));
     let diagnostic = super::history_database(home);
     let sqlite_home = diagnostic.parent().ok_or("缺少 Codex 数据库目录")?;
     let check = |server: &mut AppServer| match normalized(&server.sqlite_home(home)?) == normalized(sqlite_home) {
         true => Ok(()),
         false => Err(UpdateError::Operation("Codex 使用的数据库目录发生变化，无法确认删除前用量".into())),
     };
-    let mut connection = Connection::open(home, &check, None)?;
-    run(home, &scopes, preserve, outcome, |target, ready| connection.run(|server| {
-        if let Some(path) = server.read_thread(&target.session.project_dir, &target.session.session_id)? {
+    let mut connection = Connection::open(home, &check, None, empty_only)?;
+    run(home, scopes, preserve, outcome, guard, |target, ready| connection.run(|server| {
+        let project = &target.session.project_dir;
+        let id = &target.session.session_id;
+        let path = if empty_only {
+            Some(server.read_unloaded_thread(project, id)?)
+        } else {
+            server.read_thread(project, id)?
+        };
+        if let Some(path) = path {
             verify_rollout_path(Path::new(&path), &target.files).map_err(UpdateError::Operation)?;
         }
         ready().map_err(UpdateError::Operation)?;
-        server.mutate(ThreadAction::Delete, &target.session.session_id)
+        // 原生删除会取得目标会话的写锁。其他会话仍可写入，锁冲突只影响当前目标。
+        server.mutate(ThreadAction::Delete, id)
     }));
     Ok(())
 }
 
-fn verify_rollout_path(path: &Path, files: &[PathBuf]) -> Result<(), String> {
+pub(super) fn verify_rollout_path(path: &Path, files: &[PathBuf]) -> Result<(), String> {
     let path = normalized(path);
     let in_scope = |path: &Path| files.iter().any(|file| normalized(file) == path);
     // Codex 可能仍返回压缩前的路径。只有原文件确实不存在，且压缩副本已纳入删除范围，才视为同一日志。
@@ -88,13 +151,19 @@ fn run(
     scopes: &[(&SessionRef, Scope)],
     preserve: &mut dyn PreserveUsage,
     outcome: &mut Outcome<'_>,
+    guard: Guard<'_>,
     mut delete: impl FnMut(&Target, &dyn Fn() -> Result<(), String>) -> Result<(), String>,
 ) {
     let root = home.join("sessions");
     for (session, scope) in scopes {
         let error = scope.order().into_iter()
-            .try_for_each(|target| delete_target(home, scope, target, preserve, &mut delete))
+            .try_for_each(|target| delete_target(home, scope, target, preserve, guard, &mut delete))
             .err();
+        if let (Guard::Empty(_), Some(error)) = (guard, &error) {
+            // 复核失败时不能把扫描结果里的「找不到」当作本次删除成功。
+            outcome.fail(session, error.clone());
+            continue;
+        }
         match rollout_ids(&root) {
             Ok(remaining) => {
                 let removed: Vec<_> = scope.targets.iter()
@@ -117,22 +186,29 @@ fn delete_target(
     scope: &Scope,
     target: &Target,
     preserve: &mut dyn PreserveUsage,
+    guard: Guard<'_>,
     delete: &mut impl FnMut(&Target, &dyn Fn() -> Result<(), String>) -> Result<(), String>,
 ) -> Result<(), String> {
     let root = home.join("sessions");
-    let Some(subtree) = current(&root, scope, target)? else {
+    let empty_only = matches!(guard, Guard::Empty(_));
+    let Some(subtree) = current(home, &root, scope, target, guard)? else {
+        if empty_only { return Err(empty::NO_LONGER_EMPTY.into()); }
         return Ok(());
     };
     let diagnostic = super::history_database(home);
-    let had_diagnostic = present(&diagnostic)?;
+    // 空会话在复核时按线程检查历史库里没有活动。不要把其他线程的 WAL 写入算成目标变化。
+    let had_diagnostic = !empty_only && present(&diagnostic)?;
     let files: Vec<_> = subtree.targets.iter().flat_map(|target| target.files.iter().cloned())
         .chain(had_diagnostic.then(|| diagnostic.clone()))
         .collect();
     let unchanged = preserve.save(&files)?;
     delete(&subtree.targets[0], &|| {
-        if current(&root, scope, target)?.as_ref() != Some(&subtree) {
+        if empty_only { unchanged()?; }
+        if current(home, &root, scope, target, guard)?.as_ref() != Some(&subtree) {
             return Err("Codex 子会话索引在删除前发生变化，请刷新后重试".into());
         }
+        // 空会话的完整判空复核是发送删除请求前的最后一步。
+        if empty_only { return Ok(()); }
         if super::history_database(home) != diagnostic || present(&diagnostic)? != had_diagnostic {
             return Err("Codex 用量记录已变化，请重新确认后删除".into());
         }
@@ -141,7 +217,7 @@ fn delete_target(
 }
 
 /// 目标会话现在的子树；已随先删除的父会话一起删除时为 None。
-fn current(root: &Path, scope: &Scope, target: &Target) -> Result<Option<Scope>, String> {
+fn current(home: &Path, root: &Path, scope: &Scope, target: &Target, guard: Guard<'_>) -> Result<Option<Scope>, String> {
     let index = Index::scan(root)?;
     if !index.groups.contains_key(&target.session.session_id) {
         return Ok(None);
@@ -152,6 +228,7 @@ fn current(root: &Path, scope: &Scope, target: &Target) -> Result<Option<Scope>,
     {
         return Err("Codex 子会话索引在删除前发生变化，请刷新后重试".into());
     }
+    guard.verify(home, &index, &current)?;
     Ok(Some(current))
 }
 
@@ -173,7 +250,7 @@ fn rollout_ids(root: &Path) -> Result<HashSet<String>, String> {
 }
 
 /// 一次扫描得到的日志头和子会话关系，可为同批多个会话确定删除范围。
-struct Index {
+pub(super) struct Index {
     root: PathBuf,
     groups: BTreeMap<String, Vec<history::Page>>,
     edges: thread::SpawnEdges,
@@ -182,7 +259,7 @@ struct Index {
 }
 
 impl Index {
-    fn scan(root: &Path) -> Result<Self, String> {
+    pub(super) fn scan(root: &Path) -> Result<Self, String> {
         let paths = storage::deletion_rollouts(root)?;
         let mut unreadable = Vec::new();
         let pages = history::scan_headers(&paths, &|| false, |path, _| unreadable.push(path.to_path_buf()))?;
@@ -190,6 +267,29 @@ impl Index {
         let edges = thread::spawn_edges(root.parent().ok_or("缺少 Codex 数据目录")?)?;
         let relations = thread::Relations::new(&groups, edges.clone());
         Ok(Self { root: root.to_owned(), groups, edges, relations, unreadable })
+    }
+
+    pub(super) fn empty_rollout(&self, session: &SessionRef) -> Option<&Path> {
+        let scope = self.scope(session).ok()?;
+        self.empty_rollout_in(&scope)
+    }
+
+    fn empty_rollout_in(&self, scope: &Scope) -> Option<&Path> {
+        let [id] = scope.ids.as_slice() else { return None };
+        let [target] = scope.targets.as_slice() else { return None };
+        let [page] = self.groups.get(id)?.as_slice() else { return None };
+        if target.native_ids.len() != 1 || self.relations.is_subagent(id)
+            || storage::is_archived(&self.root, &page.path)
+            || self.unreadable.iter().any(|path| !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0))
+            || self.groups.values().flatten().any(|other| {
+                [&other.header.forked_from, &other.header.attached_to, &other.header.conflicting_session_id]
+                    .into_iter().flatten().any(|other_id| other_id.eq_ignore_ascii_case(id))
+                    || (other.header.session_id != *id && other.header.session_id.eq_ignore_ascii_case(id))
+            })
+        {
+            return None;
+        }
+        Some(&page.path)
     }
 
     fn project_of(&self, id: &str) -> String {
@@ -246,6 +346,10 @@ impl Index {
         Ok(Scope { ids: subtree.into_iter().map(str::to_owned).collect(), targets })
     }
 }
+
+#[cfg(test)]
+#[path = "empty/tests.rs"]
+mod empty_tests;
 
 #[cfg(test)]
 mod tests {
@@ -312,7 +416,7 @@ mod tests {
         let mut saved = Saved::default();
         let mut deleted = Vec::new();
         let scopes = [(&request, scope(&root).unwrap()), (&orphan_request, Index::scan(&root).unwrap().scope(&orphan_request).unwrap())];
-        run(home.path(), &scopes, &mut saved, &mut outcome, |target, ready| {
+        run(home.path(), &scopes, &mut saved, &mut outcome, Guard::Ordinary, |target, ready| {
             ready()?;
             deleted.push(target.session.session_id.clone());
             match target.session.session_id.as_str() {
@@ -343,7 +447,7 @@ mod tests {
         );
         let requests = [request.clone()];
         let mut outcome = Outcome::new(&requests, &progress);
-        run(home.path(), &[(&request, indexed)], &mut Saved::default(), &mut outcome, |target, _| {
+        run(home.path(), &[(&request, indexed)], &mut Saved::default(), &mut outcome, Guard::Ordinary, |target, _| {
             assert_eq!(target.session.session_id, "main", "Indexed children are deleted with their root");
             fs::remove_file(&leaf).unwrap();
             Err("App Server 中断".into())

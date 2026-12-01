@@ -55,6 +55,24 @@ fn rejects_a_mismatched_project_before_a_mutation() {
 }
 
 #[test]
+fn cleanup_requires_an_unloaded_thread_and_an_absolute_rollout_path() {
+    for (status, path, expected) in [
+        (json!({"type":"notLoaded"}), json!("/tmp/rollout.jsonl"), true),
+        (json!({"type":"active"}), json!("/tmp/rollout.jsonl"), false),
+        (json!(null), json!("/tmp/rollout.jsonl"), false),
+        (json!({"type":"notLoaded"}), json!("relative/rollout.jsonl"), false),
+        (json!({"type":"notLoaded"}), json!(null), false),
+    ] {
+        let response = json!({"id":1, "result":{"thread":{
+            "id":"test-thread", "cwd":"/tmp/project", "status":status, "path":path,
+        }}});
+        let (mut server, sent) = server(format!("{response}\n").as_bytes());
+        assert_eq!(server.read_unloaded_thread(&escape_cwd("/tmp/project"), "test-thread").is_ok(), expected);
+        assert_eq!(sent.requests()[0]["method"], "thread/read");
+    }
+}
+
+#[test]
 fn only_an_explicitly_unsupported_mutation_can_try_another_runtime() {
     let run = |reply: &[u8]| {
         let (mut server, _) = server(&[THREAD, reply].concat());
@@ -146,6 +164,79 @@ fn local_app_server_moves_and_deletes_a_temporary_rollout() {
     assert_eq!(result.removed.len(), 3);
     assert!(!compressed.exists());
     assert!(super::super::read_session_in(&root, id).is_err());
+}
+
+#[test]
+#[ignore = "需要本机 Codex App Server；只在临时数据目录中运行"]
+fn local_empty_cleanup_keeps_a_running_clients_thread_and_a_new_message() {
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().canonicalize().unwrap();
+    fs::write(
+        home.join("config.toml"),
+        format!("sqlite_home = {}\n", json!(home)),
+    )
+    .unwrap();
+    let day = home.join("sessions/2020/10/27");
+    fs::create_dir_all(&day).unwrap();
+    let seed = |n| {
+        let id = format!("019a2856-2000-7000-8000-{n:012x}");
+        let path = day.join(format!("rollout-2020-10-27T00-00-00-{id}.jsonl"));
+        let header = json!({"type":"session_meta", "timestamp":"2020-10-27T00:00:00Z", "payload":{
+            "id":id, "timestamp":"2020-10-27T00:00:00Z", "cwd":home, "source":"cli",
+            "originator":"codex_cli_rs", "cli_version":"0.170.0", "model_provider":"openai"
+        }});
+        let mut file = fs::File::create(&path).unwrap();
+        writeln!(file, "{header}").unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+        (id, path)
+    };
+    let (busy, busy_path) = seed(1);
+    let (_, idle_path) = seed(2);
+    let (_, changed_path) = seed(3);
+    let mut owner = Connection::open(&home, &|_| Ok(()), None, true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let preview = loop {
+        let preview = super::super::empty::preview(&home).unwrap();
+        if preview.targets.len() == 3 {
+            break preview;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Codex did not index the three fixture threads: {:?}",
+            preview.catalog.warnings
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    owner
+        .run(|server| {
+            server
+                .request("thread/resume", json!({"threadId":busy,"cwd":home}))
+                .map_err(ResponseError::preflight)
+        })
+        .unwrap();
+    let prior = fs::read(&busy_path).unwrap();
+    let mut changed = fs::OpenOptions::new().append(true).open(&changed_path).unwrap();
+    let message = super::super::history_tests::message(1, "user", "Arrived after preview");
+    writeln!(changed, "{message}").unwrap();
+    drop(changed);
+
+    let targets: Vec<_> = preview.targets.into_iter().map(|row| row.target).collect();
+    let requests: Vec<_> = targets.iter().map(|row| row.session.clone()).collect();
+    let mut outcome = crate::agents::deletion::Outcome::new(&requests, &|_| {});
+    super::super::deletion::delete_empty(&home, &targets, &mut Kept, &mut outcome).unwrap();
+    let result = outcome.finish();
+    assert_eq!(result.removed.len(), 1, "{:?}", result.failures);
+    assert_eq!(result.failures.len(), 2);
+    assert!(!idle_path.exists());
+    assert_eq!(fs::read(&busy_path).unwrap(), prior);
+    assert!(fs::read_to_string(&changed_path)
+        .unwrap()
+        .contains("Arrived after preview"));
+    let project = escape_cwd(home.to_str().unwrap());
+    owner.run(|server| server.read_thread(&project, &busy)).unwrap();
 }
 
 struct Kept;
