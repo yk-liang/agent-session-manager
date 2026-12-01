@@ -19,8 +19,15 @@ try {
     const otherShell = { ...meta("dcba", "other-dir", other), hasTranscript: false };
     const keptShell = { ...meta("0123", "same-dir", main), hasTranscript: false };
     const rows = [mainShell, otherShell, meta("eeee", "same-dir", main, "保留正常会话"), meta("ffff", "other-dir", other, "另一个项目"), keptShell];
-    const catalog = sessions => ({ sessions, warnings: [],
-      projects: sessions.map(s => ({ dirName: s.projectDir, displayPath: s.cwd, sessionCount: 1, lastActivity: null })) });
+    const catalog = sessions => {
+      const projects = new Map();
+      for (const { projectDir, cwd } of sessions) {
+        const project = projects.get(projectDir) ?? { dirName: projectDir, displayPath: cwd, sessionCount: 0, lastActivity: null };
+        project.sessionCount++;
+        projects.set(projectDir, project);
+      }
+      return { sessions, warnings: [], projects: [...projects.values()] };
+    };
     const view = (intl, cn) => ({ revision: 1, sources: { qoder: catalog(intl), "qoder-cn": catalog(cn) } });
     const candidate = (row, revision) => ({ sessionId: row.sessionId, projectDir: row.projectDir, revision,
       reason: row.hasTranscript ? "仅有初始化记录" : "没有对话日志，仅有状态目录", modifiedAt: "2026-11-24T03:00:00.000Z" });
@@ -34,12 +41,17 @@ try {
         { id: "qoder", displayName: "Qoder", installed: true, deletePolicy: "trash", supportsEmptySessionCleanup: true },
         { id: "qoder-cn", displayName: "Qoder CN", installed: true, deletePolicy: "trash", supportsEmptySessionCleanup: true },
         { id: "claude", displayName: "Claude Code", installed: true, deletePolicy: "trash" },
+        { id: "codex", displayName: "Codex", installed: true, deletePolicy: "permanent", supportsEmptySessionCleanup: true },
       ];
       if (command === "catalog") {
         if (args.agent === "claude") return catalog([rows[2]]);
+        if (args.agent === "codex") return catalog(rows.filter(row => row.title || args.includeEmpty));
         return view(rows.filter(row => row.title || args.includeEmpty && !(deletedIntl && row === mainShell)),
           args.includeEmpty ? [mainShell] : []);
       }
+      if (command === "preview_empty_sessions" && args.agent === "codex") return { grouped: false, warnings: [], sources: {
+        codex: { catalog: catalog([mainShell, otherShell, keptShell]), targets: [candidate(mainShell, "codex-proof")] },
+      } };
       if (command === "preview_empty_sessions") return { grouped: true, warnings: [], sources: {
         qoder: { catalog: catalog(deletedIntl ? [otherShell, keptShell] : [mainShell, { ...otherShell, title: "示例标题" }, keptShell]),
           targets: [...(deletedIntl ? [] : [candidate(mainShell, "intl-proof")]), candidate(otherShell, "other-proof")] },
@@ -70,9 +82,12 @@ try {
   await clean.click();
   const preview = page.getByRole("dialog", { name: "清理空会话" });
   await preview.getByText("2 个空会话", { exact: true }).waitFor();
-  assert.match(await preview.textContent(), /范围：Qoder · ~\/work\/main/);
-  await preview.getByText("另有 1 个空会话未通过清理核验，已保留。", { exact: true }).waitFor();
-  await preview.getByText("查看候选名单（2 个）", { exact: true }).click();
+  await preview.getByText("Qoder · ~/work/main", { exact: true }).waitFor();
+  assert.equal(await preview.getByRole("status").textContent(), "将所选 2 个空会话移入废纸篓。");
+  const kept = preview.getByText("另有 1 个未列入清理。", { exact: true });
+  assert.equal(await kept.isVisible(), false);
+  await preview.getByText("查看名单（2 个）", { exact: true }).click();
+  await kept.waitFor();
   assert.equal(await preview.getByRole("checkbox").count(), 2);
   const intl = preview.locator(".empty-cleanup-targets li").filter({ has: page.getByRole("checkbox", { name: /abcd（/ }) });
   assert.equal(await intl.locator("strong").textContent(), "无标题会话");
@@ -89,7 +104,7 @@ try {
   await page.getByRole("button", { name: /全部会话/ }).click();
   await clean.click();
   await preview.getByText("3 个空会话", { exact: true }).waitFor();
-  await preview.getByText("查看候选名单（3 个）", { exact: true }).click();
+  await preview.getByText("查看名单（3 个）", { exact: true }).click();
   await preview.getByText("示例标题", { exact: true }).waitFor();
   await preview.getByText(/没有对话日志，仅有状态目录/).waitFor();
   await preview.getByRole("checkbox", { name: /dcba/ }).uncheck();
@@ -104,10 +119,34 @@ try {
     ["delete_empty_sessions", "qoder", [{ projectDir: "same-dir", sessionId: "abcd", revision: "intl-proof" }]],
     ["delete_empty_sessions", "qoder-cn", [{ projectDir: "same-dir", sessionId: "abcd", revision: "cn-proof" }]],
   ]);
+
+  await chooseAgent(page, { label: "Codex" });
+  await clean.click();
+  await preview.getByText("Codex · 全部会话", { exact: true }).waitFor();
+  const deletePermanently = preview.getByRole("button", { name: "永久删除", exact: true });
+  await deletePermanently.waitFor();
+  assert.equal(await preview.getByRole("status").textContent(), "将所选 1 个空会话永久删除。");
+  const codexKept = preview.getByText("另有 2 个未列入清理。", { exact: true });
+  assert.equal(await codexKept.isVisible(), false);
+  await preview.getByText("查看名单（1 个）", { exact: true }).click();
+  await codexKept.waitFor();
+  await preview.getByRole("checkbox").uncheck();
+  await preview.getByText("请选择要清理的会话。", { exact: true }).waitFor();
+  assert.equal(await deletePermanently.isDisabled(), true);
+  await preview.getByRole("button", { name: "取消", exact: true }).click();
+
+  await page.locator(".sidebar-project-list .project-item").filter({ hasText: "~/work/other" }).click();
+  await clean.click();
+  await preview.getByText("没有可清理的空会话。", { exact: true }).waitFor();
+  assert.equal(await deletePermanently.count(), 0);
+  await preview.getByText("查看详情", { exact: true }).click();
+  await preview.getByText("1 个未列入清理。", { exact: true }).waitFor();
+  await preview.locator(".modal-actions").getByRole("button", { name: "关闭", exact: true }).click();
+
   await chooseAgent(page, { label: "Claude Code" });
   assert.equal(await clean.count(), 0);
   assert.deepEqual(errors, []);
-  console.log(`PASS: Qoder empty-session cleanup scopes, confirmation, edition revisions and partial results (${engine})`);
+  console.log(`PASS: Qoder and Codex empty-session cleanup confirmation, details and scoped selection (${engine})`);
 } finally {
   await browser.close();
 }

@@ -164,8 +164,16 @@
 
 .batch-targets { max-height: 220px; overflow-y: auto; overflow-wrap: anywhere; }
 .empty-cleanup-body { overflow-wrap: anywhere; }
-.empty-cleanup-note { color: var(--text-dim); font-size: var(--text-meta); }
+.empty-cleanup-scope {
+  font-size: var(--text-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.empty-cleanup-message { color: var(--text); margin-top: 2px; }
+.empty-cleanup-targets { margin-top: 10px; }
 .empty-cleanup-targets summary { cursor: pointer; }
+.empty-cleanup-note { font-size: var(--text-meta); margin: 6px 0 0 22px; }
 .empty-cleanup-targets .batch-targets { list-style: none; padding-left: 0; }
 .empty-cleanup-targets .session-card-selection { padding: 4px 0; }
 .empty-cleanup-entry { min-width: 0; }

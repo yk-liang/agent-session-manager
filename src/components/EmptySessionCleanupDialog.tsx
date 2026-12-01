@@ -33,19 +33,22 @@ export default function EmptySessionCleanupDialog({ agent, project, scopeLabel, 
 
   const sessions = preview?.sessions ?? [];
   const targets = sessions.filter(session => !excluded.has(sessionKey(session)));
+  const kept = preview?.kept ?? 0;
   const retry = () => { setPreview(null); setExcluded(new Set()); setAttempt(value => value + 1); };
-  const toTrash = agent.deletePolicy === "trash";
-  const action = toTrash ? "移入废纸篓" : "永久删除";
+  const action = agent.deletePolicy === "trash" ? "移入废纸篓" : "永久删除";
 
   return <Modal title="清理空会话" onClose={onCancel}>
     <div className="modal-body empty-cleanup-body" aria-busy={!preview}>
-      <p>范围：{agent.displayName} · {shortPath(scopeLabel)}</p>
-      {!preview ? <p role="status">正在检查空会话…</p> : sessions.length === 0
-        ? <p role="status">没有可清理的空会话。</p> : <>
-          <p role="status">将所选 <strong className="deletion-count">{targets.length} 个空会话</strong>{action}。{toTrash ? "可从废纸篓还原。" : "删除后无法恢复。"}</p>
-          <p className="empty-cleanup-note">只列出已核验的空会话。执行前会再次核对，预览后发生变化的会话会保留。</p>
-          <details className="empty-cleanup-targets">
-            <summary><UiIcon icon={ChevronRight} className="details-caret" />查看候选名单（{sessions.length} 个）</summary>
+      <p className="empty-cleanup-scope" title={scopeLabel}>{agent.displayName} · {shortPath(scopeLabel)}</p>
+      <p className="empty-cleanup-message" role="status">
+        {!preview ? "正在检查…" : !sessions.length ? "没有可清理的空会话。" : !targets.length
+          ? "请选择要清理的会话。" : <>将所选 <strong>{targets.length} 个空会话</strong>{action}。</>}
+      </p>
+      {(sessions.length > 0 || kept > 0) && (
+        <details className="empty-cleanup-targets">
+          <summary><UiIcon icon={ChevronRight} className="details-caret" />{sessions.length ? `查看名单（${sessions.length} 个）` : "查看详情"}</summary>
+          {kept > 0 && <p className="empty-cleanup-note">{sessions.length > 0 && "另有 "}{kept} 个未列入清理。</p>}
+          {sessions.length > 0 && (
             <ul className="batch-targets">
               {sessions.map(session => {
                 const key = sessionKey(session), id = displaySessionId(session);
@@ -77,9 +80,9 @@ export default function EmptySessionCleanupDialog({ agent, project, scopeLabel, 
                 </li>;
               })}
             </ul>
-          </details>
-        </>}
-      {!!preview?.kept && <p className="empty-cleanup-note">另有 {preview.kept} 个空会话未通过清理核验，已保留。</p>}
+          )}
+        </details>
+      )}
       {!!preview?.warnings.length && <ReadDiagnostics title="部分会话无法核对，已保留" errors={preview.warnings} retry={retry} />}
     </div>
     <div className="modal-actions">
