@@ -114,10 +114,10 @@ export default function ResizableLayout({ sidebar, sidebarCollapsed, sessionList
   const resizeWithKey = (panel: Panel, event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape") { finishDrag(false); return; }
     if (drag.current) return;
-    setKeyboardPanel(panel);
-    if (event.key === "Home") { event.preventDefault(); reset(panel); return; }
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (event.key !== "Home" && event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
+    setKeyboardPanel(panel);
+    if (event.key === "Home") { reset(panel); return; }
     const step = (event.shiftKey ? 50 : 10) * (event.key === "ArrowLeft" ? -1 : 1);
     commitWidths(resizePanel(panel, widths[panel] + step, widths, width, hasSessions, sidebarCollapsed));
   };

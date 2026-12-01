@@ -17,7 +17,8 @@ body {
 
 code, pre, kbd { font-family: var(--font-mono); }
 
-:is(button, a[href], summary, [tabindex="0"]):focus-visible {
+/* 分隔条通过加粗竖线提示键盘焦点。 */
+:is(button, a[href], summary, [tabindex="0"]):focus-visible:where(:not(.pane-divider)) {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

@@ -72,7 +72,9 @@ try {
   await drag(listDivider, 120);
   await expectSizes(300, 440);
   await page.mouse.move(1500, 700);
+  await page.keyboard.press("Shift");
   for (const divider of [sidebarDivider, listDivider]) {
+    assert.equal(await divider.evaluate((el) => getComputedStyle(el).outlineStyle), "none", "拖动结束后不应残留焦点外框");
     assert.equal(await divider.evaluate((el) => getComputedStyle(el, "::before").width), "1px", "鼠标移开后分隔线应恢复细线");
   }
   assert.ok(await prompt.isVisible());
