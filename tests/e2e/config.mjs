@@ -52,17 +52,17 @@ try {
   await backupHelp.hover();
   await page.getByRole("tooltip").waitFor();
   assert.ok((await page.getByRole("tooltip").textContent()).includes("自动备份"));
-  await page.locator(".topbar").hover({ position: { x: 2, y: 2 } });
+  await page.locator(".sidebar-body").hover();
   await page.getByRole("tooltip").waitFor({ state: "hidden" });
   await backupHelp.click();
-  await page.locator(".topbar").hover({ position: { x: 2, y: 2 } });
+  await page.locator(".sidebar-body").hover();
   await page.getByRole("tooltip").waitFor();
   const tipBox = await page.getByRole("tooltip").boundingBox();
   assert.ok(tipBox.y >= 0 && tipBox.x >= 0 && tipBox.x + tipBox.width <= 1280);
   await page.keyboard.press("Escape");
   await page.getByRole("tooltip").waitFor({ state: "hidden" });
   await backupHelp.click();
-  await page.locator(".topbar").click({ position: { x: 2, y: 2 } });
+  await page.locator(".sidebar-body").click();
   await page.getByRole("tooltip").waitFor({ state: "hidden" });
   pass("help stays hidden by default, supports hover, pinned click, Escape and outside dismissal");
 
@@ -312,7 +312,7 @@ try {
 
   for (const viewport of [{ width: 960, height: 600 }, { width: 1600, height: 1000 }]) {
     await page.setViewportSize(viewport);
-    await page.locator(".main.single").evaluate((el) => { el.scrollTop = 0; });
+    await page.locator(".content-pane").evaluate((el) => { el.scrollTop = 0; });
     assert.ok(await page.getByRole("button", { name: "保存为方案", exact: true }).isVisible());
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: path.join(artifacts, `config-${viewport.width}-${engine}.png`) });

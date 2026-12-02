@@ -30,10 +30,10 @@ export default function ResizableLayout({ sidebar, sidebarCollapsed, sessionList
   const [activePanel, setActivePanel] = useState<Panel | null>(null);
   const [keyboardPanel, setKeyboardPanel] = useState<Panel | null>(null);
   const hasSessions = sessionList !== undefined;
-  const widths = fitPanelWidths(preview ?? preferred, width, hasSessions, sidebarCollapsed);
+  const widths = fitPanelWidths(preview ?? preferred, width, sidebarCollapsed);
 
   const commitWidths = useCallback((next: PanelWidths) => {
-    // 收起宽度只用于布局；调整会话列表时保留项目栏原来的展开宽度。
+    // 收起宽度只用于布局；调整会话列表时保留侧栏原来的展开宽度。
     commit(current => sidebarCollapsed ? { ...next, sidebar: current.sidebar } : next);
   }, [commit, sidebarCollapsed]);
 
@@ -99,7 +99,7 @@ export default function ResizableLayout({ sidebar, sidebarCollapsed, sessionList
     const current = drag.current;
     if (!current || current.pointerId !== event.pointerId) return;
     const requested = current.startWidths[current.panel] + event.clientX - current.startX;
-    const next = resizePanel(current.panel, requested, current.startWidths, width, hasSessions, sidebarCollapsed);
+    const next = resizePanel(current.panel, requested, current.startWidths, width, sidebarCollapsed);
     current.widths = next;
     current.changed = next[current.panel] !== current.startWidths[current.panel];
     // 用户主动调整时以当前可见宽度为起点，避免窄窗口中的分隔线跳回旧偏好。
@@ -119,7 +119,8 @@ export default function ResizableLayout({ sidebar, sidebarCollapsed, sessionList
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
     const step = (event.shiftKey ? 50 : 10) * (event.key === "ArrowLeft" ? -1 : 1);
-    commitWidths(resizePanel(panel, widths[panel] + step, widths, width, hasSessions, sidebarCollapsed));
+    const next = resizePanel(panel, widths[panel] + step, widths, width, sidebarCollapsed);
+    if (next[panel] !== widths[panel]) commitWidths(next);
   };
 
   const divider = (panel: Panel, label: string) => (
@@ -129,7 +130,7 @@ export default function ResizableLayout({ sidebar, sidebarCollapsed, sessionList
       aria-label={label}
       aria-orientation="vertical"
       aria-valuemin={MIN_WIDTHS[panel]}
-      aria-valuemax={maxPanelWidth(panel, widths, width, hasSessions, sidebarCollapsed)}
+      aria-valuemax={maxPanelWidth(panel, widths, width, sidebarCollapsed)}
       aria-valuenow={widths[panel]}
       aria-valuetext={`${widths[panel]} 像素`}
       tabIndex={0}
@@ -155,7 +156,7 @@ export default function ResizableLayout({ sidebar, sidebarCollapsed, sessionList
       {!sidebarCollapsed && divider("sidebar", "调整侧栏宽度")}
       {sessionList}
       {hasSessions && divider("sessions", "调整会话列表宽度")}
-      <div className="detail-pane">{children}</div>
+      <main className="content-pane">{children}</main>
     </div>
   );
 }

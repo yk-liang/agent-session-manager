@@ -1,87 +1,78 @@
-import { Folder, Folders, FolderX, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import type { SessionGroup } from "../sessionGroups";
-import { relativeTime, shortPath } from "../utils";
-import PathLabel from "./PathLabel";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { ChartColumn, FolderOpen, MessagesSquare, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import UiIcon from "./UiIcon";
 
+export type Page = "sessions" | "config" | "usage";
+
+const PAGES: { page: Page; label: string; icon: LucideIcon }[] = [
+  { page: "sessions", label: "会话", icon: MessagesSquare },
+  { page: "config", label: "配置", icon: SlidersHorizontal },
+  { page: "usage", label: "用量", icon: ChartColumn },
+];
+
+/** 指针离侧栏右缘多近时显示折叠把手。 */
+const TOGGLE_REACH = 24;
+
 interface Props {
-  selectedAgent: string | null;
-  projects: SessionGroup[];
-  selected: string | null;
-  onSelect: (dirName: string | null) => void;
   collapsed: boolean;
   onToggle: () => void;
-  disabled?: boolean;
-  loading: boolean;
-  /** 扫描不完整时无法确认总数。 */
-  catalogIncomplete?: boolean;
+  agentSwitcher: ReactNode;
+  page: Page;
+  configAvailable: boolean;
+  navigationDisabled: boolean;
+  onNavigate: (page: Page) => void;
+  dataDir?: { agentName: string; open: () => void };
+  children?: ReactNode;
 }
 
-export default function Sidebar({
-  selectedAgent,
-  projects,
-  selected,
-  onSelect,
-  collapsed,
-  onToggle,
-  disabled = false,
-  loading,
-  catalogIncomplete = false,
-}: Props) {
-  const total = projects.reduce((n, p) => n + p.sessionCount, 0);
-  const countLabel = catalogIncomplete
-    ? (total > 0 ? `已列出 ${total} 个会话` : "会话数量暂不可确认")
-    : `${total} 个会话`;
-  const toggleLabel = collapsed ? "展开项目列表" : "收起项目列表";
+function SidebarItem({ icon, label, ...props }: { icon: LucideIcon; label: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button type="button" className="sidebar-item" aria-label={label} {...props}>
+    <UiIcon icon={icon} size={16} />
+    <span className="sidebar-item-label">{label}</span>
+  </button>;
+}
+
+export default function Sidebar({ collapsed, onToggle, agentSwitcher, page, configAvailable, navigationDisabled, onNavigate, dataDir, children }: Props) {
+  const aside = useRef<HTMLElement>(null);
+  const [toggleVisible, setToggleVisible] = useState(false);
+  const toggleLabel = collapsed ? "展开侧栏" : "收起侧栏";
+
+  // 跟踪指针位置而不在内容区上加透明热区，以免挡住会话列表的点击。
+  useEffect(() => {
+    const element = aside.current;
+    if (!element) return;
+    let pointerX: number | null = null;
+    const update = () => setToggleVisible(pointerX !== null && pointerX <= element.getBoundingClientRect().right + TOGGLE_REACH);
+    const track = (event: PointerEvent) => { pointerX = event.clientX; update(); };
+    const leave = () => { pointerX = null; update(); };
+    const root = document.documentElement;
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    document.addEventListener("pointermove", track);
+    root.addEventListener("pointerleave", leave);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("pointermove", track);
+      root.removeEventListener("pointerleave", leave);
+    };
+  }, []);
+
   return (
-    <aside className="sidebar" data-collapsed={collapsed}>
-      <div className="sidebar-projects-header">
-        <div className="sidebar-heading">
-          <div className="sidebar-title">项目</div>
-          <button type="button" className="btn-icon btn-ghost" title={toggleLabel} aria-label={toggleLabel}
-            aria-expanded={!collapsed} onClick={onToggle}>
-            <UiIcon icon={collapsed ? PanelLeftOpen : PanelLeftClose} />
-          </button>
-        </div>
-        <button
-          type="button"
-          className={`project-item${selected === null ? " active" : ""}`}
-          disabled={disabled}
-          onClick={() => onSelect(null)}
-        >
-          <div className="project-heading">
-            <UiIcon icon={Folders} className="project-icon" />
-            <div className="project-path">全部会话</div>
-          </div>
-          {(!loading || total > 0) && <div className="project-meta">{countLabel}</div>}
-        </button>
-      </div>
-      <div className="sidebar-project-list" key={selectedAgent}>
-        {projects.map((p) => {
-          const icon = p.projectless ? Folders : p.missing ? FolderX : Folder;
-          const title = p.projectless ? undefined : p.missing ? `${p.displayPath}（目录不存在）` : p.displayPath;
-          return (
-            <button
-              type="button"
-              key={p.dirName}
-              className={`project-item${selected === p.dirName ? " active" : ""}${p.missing ? " missing" : ""}`}
-              disabled={disabled}
-              onClick={() => onSelect(p.dirName)}
-              title={title}
-            >
-              <div className="project-heading">
-                <UiIcon icon={icon} className="project-icon" />
-                <PathLabel path={shortPath(p.displayPath) || p.dirName} className="project-path" fontKey={selected === p.dirName} />
-              </div>
-              <div className="project-meta">
-                <span>{p.sessionCount} 个会话</span>
-                <time dateTime={p.lastActivity ?? undefined}>{relativeTime(p.lastActivity)}</time>
-              </div>
-            </button>
-          );
-        })}
-        {!loading && projects.length === 0 && <div className="empty-hint">{catalogIncomplete ? "会话列表读取失败" : "暂无会话"}</div>}
-      </div>
+    <aside ref={aside} className="sidebar" data-collapsed={collapsed}>
+      {agentSwitcher}
+      <nav className="sidebar-nav" aria-label="页面">
+        {PAGES.filter(item => item.page !== "config" || configAvailable).map(item => (
+          <SidebarItem key={item.page} icon={item.icon} label={item.label} title={collapsed ? item.label : undefined}
+            aria-current={item.page === page ? "page" : undefined} disabled={navigationDisabled}
+            onClick={() => onNavigate(item.page)} />
+        ))}
+      </nav>
+      <div className="sidebar-body">{children}</div>
+      {dataDir && <footer className="sidebar-footer">
+        <SidebarItem icon={FolderOpen} label="打开数据目录" title={`在访达中打开 ${dataDir.agentName} 数据目录`} onClick={dataDir.open} />
+      </footer>}
+      <button type="button" className="sidebar-toggle" data-visible={toggleVisible} title={toggleLabel} aria-label={toggleLabel}
+        aria-expanded={!collapsed} onClick={onToggle} />
     </aside>
   );
 }
