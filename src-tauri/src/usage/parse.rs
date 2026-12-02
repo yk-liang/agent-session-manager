@@ -89,6 +89,7 @@ pub(super) fn recorded_fields(usage: &Value, agent: &str) -> RecordedFields {
         cache_read_recorded: read,
         cache_write_recorded: write,
         reasoning_recorded: reason,
+        unreported: false,
     }
 }
 /// source.total 可能包含未提供分项的 Token，保留差额而不伪造输出。

@@ -4,8 +4,8 @@ import { useUiPreference } from "../useUiPreference";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { AgentInfo } from "../types";
 import type { UsageSummary, UsageSummaryRow } from "./types";
-import { display, formatTokens, formatCount, formatPercent, type Display } from "./format";
-import { cacheCoverageNote, cacheRateDisplay, costDisplay, costGapNotes, dimensionTotals, distributionSlices, groupUsageBy, groupUsageCells, OTHERS_KEY, requestDisplay, successRateDisplay, sumModelUsage, tokenDisplay, uncachedInputOf, type AnalysisDimension, type GroupedUsage, type ModelUsage, type TrendMetric } from "./metrics";
+import { display, formatCount, formatPercent, type Display } from "./format";
+import { cacheCoverageNote, cacheRateDisplay, costDisplay, costGapNotes, dimensionTotals, distributionSlices, groupUsageBy, groupUsageCells, metricDisplay, OTHERS_KEY, requestDisplay, successRateDisplay, sumModelUsage, tokenDisplay, tokenTotalDisplay, uncachedInputOf, type AnalysisDimension, type GroupedUsage, type ModelUsage, type TrendMetric } from "./metrics";
 import { buildTrendSeries, entityColors, OTHER_COLOR, TREND_METRIC_NAMES, usageSeries, type TrendGroup } from "./trend";
 import { type UsagePeriod } from "./range";
 import { projectName, shortPath } from "../utils";
@@ -180,6 +180,9 @@ export default function UsageAnalysis({
   const cost = costDisplay(totals);
   const clean = (notes: (string | false | undefined)[]) => (hasRows ? notes.filter((n): n is string => !!n) : []);
 
+  const tokenTotal = zeroOr(tokenTotalDisplay(totals));
+  const shareTotal = metricDisplay(totals, shareMetric);
+  const shareNote = shareTotal.missing || shareTotal.prefix ? "占比按已知用量计算" : "";
   const completedRequests = totals.successCount + totals.failedCount;
   const cacheReads = shown(tokenDisplay(totals, "cacheRead", { incomplete: totals.cacheReadIncomplete }));
   const hasCacheWrites = totals.cacheWriteTokens > 0;
@@ -205,12 +208,8 @@ export default function UsageAnalysis({
         <StatCard
           metric="tokens"
           label={incomplete ? "已统计 Token" : "Token 用量"}
-          value={zeroOr(display(totals.totalTokens, {
-            compact: true,
-            exactness: totals.inputIncomplete || totals.outputIncomplete ? "lowerBound" : "exact",
-            unit: "Token",
-          }))}
-          rawValue={canShowUsage ? totals.totalTokens : undefined}
+          value={tokenTotal}
+          rawValue={tokenTotal.missing ? undefined : totals.totalTokens}
           meta={[
             ["输入", <UsageNumber value={zeroOr(tokenDisplay(totals, "input"))} />],
             ["输出", <UsageNumber value={zeroOr(tokenDisplay(totals, "output"))} />],
@@ -297,16 +296,16 @@ export default function UsageAnalysis({
                 return (
                   <span
                     key={slice.key}
-                    style={{ width: `${Math.max(slice.share, 0.5)}%`, background: color }}
+                    style={{ width: `${Math.max(slice.share ?? 0, 0.5)}%`, background: color }}
                     onPointerEnter={event => shareTip.show({
                       title: label,
                       rows: [
                         { key: "share", label: "占比", value: formatPercent(slice.share), color },
-                        { key: "tokens", label: "Token", value: formatTokens(slice.totalTokens) },
+                        { key: "tokens", label: "Token", value: tokenTotalDisplay(slice).text },
                         { key: "requests", label: "请求", value: requestDisplay(slice).text },
                         { key: "cost", label: "费用", value: costDisplay(slice).text },
                       ],
-                      note: slice.othersCount ? `合并了占比较小的 ${slice.othersCount} 项` : undefined,
+                      note: [slice.othersCount && `合并了占比较小的 ${slice.othersCount} 项`, shareNote].filter(Boolean).join("；") || undefined,
                     }, anchorOf(event.currentTarget))}
                     onPointerLeave={shareTip.hide}
                   />

@@ -279,11 +279,14 @@ pub(super) fn read_at_with_pricer(
         let model: String = row.get(2).map_err(|_| "请求模型无效")?;
         let failed: bool = row.get(3).map_err(|_| "请求状态无效")?;
         let data: String = row.get(4).map_err(|_| "请求计量无效")?;
-        let m: Measurement =
+        let mut m: Measurement =
             serde_json::from_str(&data).map_err(|_| "请求计量损坏，已保留原数据")?;
+        m.details.read_unreported(&agent, &m.tokens);
 
-        let measured =
-            m.details.input_recorded || m.details.output_recorded || m.tokens.total() > 0;
+        let measured = m.details.unreported
+            || m.details.input_recorded
+            || m.details.output_recorded
+            || m.tokens.total() > 0;
         let bucket_start = if query.bounds.is_empty() {
             None
         } else {
