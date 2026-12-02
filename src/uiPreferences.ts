@@ -31,6 +31,7 @@ interface UiPreferences {
   sessionList: CatalogFilter;
   conversation: Visibility & { markdown: boolean };
   panelWidths: PanelWidths;
+  sidebarCollapsed: boolean;
   usage: { tab: UsageTab; period: UsagePeriod; priceStatus: PriceStatusFilter; requestPageSize: RequestPageSize };
   usageAnalysis: { trendMetric: TrendMetric; trendGroup: TrendGroup; dimension: AnalysisDimension; shareMetric: TrendMetric };
   // Each Agent, including the aggregate "all" view, keeps a separate filter set.
@@ -93,6 +94,7 @@ function readPreferences(storage: StorageAccess): UiPreferences {
       markdown: boolean(conversation.markdown, read(LEGACY_MARKDOWN) === "true"),
     },
     panelWidths: { sidebar: width("sidebar"), sessions: width("sessions") },
+    sidebarCollapsed: boolean(saved.sidebarCollapsed, false),
     usage: {
       tab: choice<UsageTab>(usage.tab, "analysis", ["analysis", "events", "prices"]),
       period: choice<UsagePeriod>(usage.period, "month", ["today", "week", "month", "all"]),

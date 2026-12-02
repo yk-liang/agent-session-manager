@@ -208,8 +208,7 @@ try {
  await page.evaluate(() => getSelection().removeAllRanges());
  assert.equal(await page.getByRole('combobox', { name: '请求 Agent', exact: true }).count(), 0);
  assert.equal(await page.getByRole('combobox', { name: '请求模型', exact: true }).count(), 0);
- assert.ok(await page.evaluate(() => document.querySelector('.agent-switcher').getBoundingClientRect().bottom < document.querySelector('.usage-cards').getBoundingClientRect().top));
- await page.locator('.usage-page').evaluate(el => { el.scrollTop = 40; });
+ await page.locator('.usage-page').evaluate(el => { el.scrollTop = 24; });
  const scrollBefore = await page.locator('.usage-page').evaluate(el => el.scrollTop);
  assert.ok(scrollBefore > 0);
  for (const [name, amount] of [['Codex','770'], ['Pi','0'], ['全部 Agent','1100']]) {
@@ -625,17 +624,29 @@ try {
  await page.evaluate(() => { window.__USAGE__.failLitellmRefresh = true; });
  await page.getByRole('button', { name: '更新参考价', exact: true }).click();
  await page.locator('.prices-panel').getByRole('alert').filter({ hasText: 'LiteLLM' }).waitFor();
- // 960px 最小宽度下模型价格页无横向溢出
+ // 宽窗口下价格页标题与工具栏同行；最小窗口下工具栏换行，不遮挡标题也不横向溢出
+ const pricesHeader = () => page.locator('.prices-heading').evaluate(heading => {
+  const bounds = heading.getBoundingClientRect(), title = heading.querySelector('.prices-title').getBoundingClientRect();
+  const controls = Array.from(heading.querySelectorAll('.segmented, .prices-search, .prices-toolbar > button'), control => control.getBoundingClientRect());
+  return {
+   oneLine: controls.every(box => Math.abs(box.top + box.height / 2 - (title.top + title.height / 2)) < 2),
+   fits: controls.every(box => box.left >= bounds.left - 1 && box.right <= bounds.right + 1 && (box.top >= title.bottom || box.left >= title.right)),
+  };
+ });
+ assert.deepEqual(await pricesHeader(), { oneLine: true, fits: true });
  await page.setViewportSize({ width: 960, height: 900 });
- assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
- assert.ok(await page.locator('.prices-heading').evaluate(heading => {
-  const controls = heading.querySelectorAll('h2, .segmented, .prices-search, .prices-toolbar > button');
-  const centers = Array.from(controls, control => {
-   const box = control.getBoundingClientRect();
-   return box.top + box.height / 2;
-  });
-  return Math.max(...centers) - Math.min(...centers) < 2;
- }), 'pricing header stays in one line at the app’s minimum width');
+ const sidebarDivider = page.getByRole('separator', { name: '调整侧栏宽度', exact: true });
+ for (const widen of [0, 1000]) {
+  const dividerBox = await sidebarDivider.boundingBox();
+  await page.mouse.move(dividerBox.x, dividerBox.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(dividerBox.x + widen, dividerBox.y + 100, { steps: 4 });
+  await page.mouse.up();
+  assert.equal((await pricesHeader()).fits, true, `pricing header overlaps with the sidebar widened by ${widen}px`);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  for (const button of await page.getByRole('group', { name: '定价状态筛选' }).getByRole('button').all()) await button.click({ trial: true });
+ }
+ await sidebarDivider.dblclick({ position: { x: 0, y: 100 } });
  await page.setViewportSize({ width: 1280, height: 900 });
  // 切回统计分析，自定义价已立即生效于历史记录
  await page.getByRole('tab', { name: '统计分析', exact: true }).click();

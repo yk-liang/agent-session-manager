@@ -454,7 +454,7 @@ console.log("STEP9 toast shown:", toastOk ? `OK (${toastText})` : `FAILED (${toa
 if (!toastOk) process.exit(1);
 
 // 配置编辑、方案预览与恢复、冲突及防丢保护迁入 tests/e2e/config.mjs；
-// 此脚本继续覆盖会话与两种标签页间的侧栏、批量操作回归。
+// 此脚本继续覆盖会话与另两个页面间的侧栏、批量操作回归。
 
 const manyProjects = Array.from({ length: 60 }, (_, i) => ({
   dirName: `-tmp-project-${i + 1}`,
@@ -475,7 +475,7 @@ await page.evaluate(({ projects, sessions }) => {
   window.__CATALOG_BY_AGENT__.qoder = { projects, sessions, warnings: [] };
   window.__CATALOG_BY_AGENT__.pi = { projects: [], sessions: [], warnings: [] };
 }, { projects: manyProjects, sessions: manySessions });
-await page.locator(".tabs button", { hasText: "会话" }).click();
+await page.getByRole("button", { name: "会话", exact: true }).click();
 await chooseAgent(page, "codex");
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 960, height: 600 }]) {
@@ -534,7 +534,7 @@ assert.equal(await page.getByRole("option").count(), 5);
 await page.keyboard.press("Escape");
 assert.equal(await page.locator(".sidebar-project-list .project-item").count(), 0);
 assert.ok((await page.locator(".sidebar-projects-header").textContent()).includes("0 个会话"));
-await page.locator(".tabs button", { hasText: "配置" }).click();
+await page.getByRole("button", { name: "配置", exact: true }).click();
 await page.getByRole("combobox", { name: "当前 Agent" }).click();
 assert.equal(await page.getByRole("option").count(), 5);
 await page.keyboard.press("Escape");
@@ -557,7 +557,7 @@ await page.evaluate((sessions) => {
   }));
   window.__CATALOG_BY_AGENT__.qoder = { projects, sessions, warnings: [] };
 }, batchSessions);
-await page.locator(".tabs button", { hasText: "会话" }).click();
+await page.getByRole("button", { name: "会话", exact: true }).click();
 await chooseAgent(page, { label: "Qoder" });
 await page.getByRole("button", { name: "批量管理", exact: true }).click();
 assert.equal(await page.locator(".session-card input[type=checkbox]").count(), 4);
@@ -652,7 +652,7 @@ await page.mouse.click(8, 8);
 await page.keyboard.press("Tab");
 assert.ok(await progressDialog.isVisible());
 assert.equal(await progressDialog.getByRole("button").count(), 0);
-assert.equal(await page.locator(".topbar-actions button").evaluate(button => {
+assert.equal(await page.locator(".sidebar-footer .sidebar-item").evaluate(button => {
   button.focus();
   return document.activeElement === button;
 }), false, "background controls cannot receive focus while the dialog is open");
@@ -660,7 +660,7 @@ assert.ok(await progressDialog.evaluate(dialog => dialog.contains(document.activ
 assert.ok(await page.locator(".session-list-options button").isDisabled());
 assert.ok(await page.locator('.search-box input[type="search"]').isDisabled());
 assert.ok(await page.locator(".session-list-filters input").first().isDisabled());
-assert.ok(await page.locator(".tabs button", { hasText: "配置" }).isDisabled());
+assert.ok(await page.getByRole("button", { name: "配置", exact: true }).isDisabled());
 const agentDuringDelete = page.locator('[aria-label="当前 Agent"]');
 assert.ok(await agentDuringDelete.isDisabled());
 assert.ok(await page.locator(".sidebar-projects-header .project-item").isDisabled());
@@ -719,8 +719,8 @@ console.log("STEP13b modal batch deletion progress, duplicate-submit protection,
 await page.getByRole("button", { name: "完成", exact: true }).click();
 await page.getByRole("button", { name: "批量管理", exact: true }).click();
 await page.getByRole("button", { name: "全选结果", exact: true }).click();
-await page.locator(".tabs button", { hasText: "配置" }).click();
-await page.locator(".tabs button", { hasText: "会话" }).click();
+await page.getByRole("button", { name: "配置", exact: true }).click();
+await page.getByRole("button", { name: "会话", exact: true }).click();
 assert.equal(await page.locator(".batch-toolbar").count(), 0);
 await page.evaluate((session) => {
   window.__CATALOG_BY_AGENT__.opencode = {

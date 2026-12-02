@@ -236,6 +236,15 @@ button.danger.solid:hover:not(:disabled) { background: var(--danger); filter: br
 }
 
 .dropdown-sizer { visibility: hidden; }
+
+.dropdown:is([data-variant="title"], [data-variant="icon"]) .dropdown-trigger {
+  border-color: transparent;
+  background: transparent;
+}
+
+.dropdown:is([data-variant="title"], [data-variant="icon"]) .dropdown-trigger:hover:not(:disabled) { background: var(--bg-hover); }
+.dropdown[data-variant="title"] .dropdown-trigger { padding-inline: 8px; font-weight: 600; }
+.dropdown[data-variant="icon"] .dropdown-trigger { width: var(--control-height); padding: 0; justify-content: center; }
 .dropdown .brand-icon,.dropdown .ui-icon { width: 16px; height: 16px; margin: 0; }
 .dropdown .dropdown-chevron,.dropdown-check .ui-icon { width: 14px; height: 14px; color: var(--text-dim); }
 .dropdown-trigger[aria-expanded="true"] .dropdown-chevron { transform: rotate(180deg); }

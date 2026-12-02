@@ -1,40 +1,159 @@
-.app { display: flex; flex-direction: column; height: 100%; }
-
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  height: 48px;
-  padding: 0 14px;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.agent-switcher { flex: 0 1 auto; }
-.tabs { display: flex; gap: 4px; }
-.tabs button { padding: 0 14px; font-size: var(--text-body); white-space: nowrap; }
-
-.topbar-actions {
-  margin-left: auto;
-  display: flex;
-  gap: 8px;
-  white-space: nowrap;
-}
+.app { display: flex; height: 100%; }
 
 .main {
   display: flex;
   flex: 1;
-  min-height: 0;
   min-width: 0;
 }
 
-.main.single { overflow-y: auto; }
+.content-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
 
+.placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-dim);
+}
+
+.sidebar {
+  position: relative;
+  width: var(--sidebar-width);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px 8px 0;
+  background: var(--bg-panel);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  flex: none;
+}
+
+.sidebar-item {
+  --button-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--text-body);
+  text-align: left;
+}
+
+.sidebar-item:hover:not(:disabled) { color: var(--text); }
+
+.sidebar-item[aria-current="page"],
+.sidebar-item[aria-current="page"]:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sidebar-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar-footer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar[data-collapsed="true"] {
+  padding: 8px 0 0;
+  border-right: 1px solid var(--border);
+}
+
+.sidebar[data-collapsed="true"] .agent-switcher { align-self: center; }
+
+.sidebar[data-collapsed="true"] .sidebar-nav {
+  align-items: center;
+  margin: 8px 10px 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar[data-collapsed="true"] .sidebar-footer { align-items: center; border-top: 0; }
+.sidebar[data-collapsed="true"] .sidebar-item { --button-height: 32px; width: 32px; padding: 0; justify-content: center; }
+.sidebar[data-collapsed="true"] .sidebar-item-label { display: none; }
+/* 收起时保留占位和滚动位置，展开后项目列表停在原处。 */
+.sidebar[data-collapsed="true"] .sidebar-body { visibility: hidden; }
+
+.sidebar-toggle {
+  position: absolute;
+  top: 50%;
+  right: -7px;
+  z-index: calc(var(--z-sticky) + 1);
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 40px;
+  min-height: 0;
+  padding: 0;
+  translate: 0 -50%;
+  border-color: var(--border-raised);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--text-dim);
+  box-shadow: var(--shadow-raised);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.sidebar-toggle[data-visible="true"],
+.sidebar-toggle:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sidebar-toggle:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+
+.sidebar-toggle::before {
+  content: "";
+  border-block: 4px solid transparent;
+  border-right: 5px solid currentColor;
+}
+
+.sidebar[data-collapsed="true"] .sidebar-toggle::before {
+  border-right: 0;
+  border-left: 5px solid currentColor;
+}
+
+/* 分隔线只占 1px；拖动热区只向右扩展，避开左侧列表贴边的滚动条。 */
 .pane-divider {
   position: relative;
-  width: 8px;
+  z-index: var(--z-sticky);
+  width: 1px;
   flex-shrink: 0;
+  background: var(--border);
   cursor: col-resize;
   touch-action: none;
   outline: none;
@@ -43,19 +162,12 @@
 .pane-divider::before {
   content: "";
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 3px;
-  width: 1px;
-  background: var(--border);
+  inset: 0 -7px 0 0;
 }
 
-.pane-divider:hover::before,
-.pane-divider.keyboard-focus::before,
-.pane-divider.active::before {
-  left: 2px;
-  width: 3px;
+.pane-divider:is(:hover, .keyboard-focus, .active) {
   background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 body.resizing-panels,
@@ -81,10 +193,3 @@ body.resizing-panels * {
 }
 
 .toast.error { border-color: var(--danger); color: var(--danger); }
-
-.tabs button[aria-current="page"],
-.tabs button[aria-current="page"]:hover:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
