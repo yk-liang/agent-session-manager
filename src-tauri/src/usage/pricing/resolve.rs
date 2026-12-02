@@ -160,6 +160,9 @@ impl PricingSnapshot {
     }
 
     pub fn price(&self, event: BillableEvent<'_>) -> Result<EventCost, PricingIssue> {
+        if event.details.unreported {
+            return Err(PricingIssue::UsageIncomplete);
+        }
         if event.failed && event.tokens.total() == 0
             && event.tokens.cache_read_tokens == 0
             && event.tokens.cache_write_tokens == 0

@@ -1715,23 +1715,40 @@ fn pi_collects_request_metadata_and_dedupes_fork_history() {
 }
 
 #[test]
-fn qoder_keeps_recorded_lower_bound_without_adding_ambiguous_cache() {
+fn qoder_keeps_recorded_lower_bound_and_requests_without_reported_tokens() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(None);
+    // 内置零价的 unknown 模型也不能让未回传的用量显示为 $0。
+    let mut unreported = family(
+        "msg_unreported",
+        Some(json!({"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,
+            "cache_creation_input_tokens":0,"credits":1.25})),
+    );
+    unreported["message"].as_object_mut().unwrap().remove("model");
     write(
         &dir.path().join("a.jsonl"),
         &[
+            json!({"type":"runtime-config","model":"ultimate","reasoningEffort":"high"}),
             family(
                 "msg_a",
                 Some(json!({"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":80})),
             ),
             family("msg_missing", None),
+            unreported,
         ],
     );
     let report = scan("qoder", dir.path(), &mut store);
     assert_eq!(total(&report), 110);
     assert!(report.partial);
     assert_eq!(report.rows[0].tokens.cache_read_tokens, 80);
+    let summary = summary::read_from(&mut store, Default::default(), &|| false).unwrap();
+    let unknown = summary.rows.iter().find(|row| row.usage.model == "unknown").unwrap();
+    assert_eq!(unknown.metrics.cost_usage_incomplete_count, 1);
+    assert!(unknown.usage.details.input_incomplete && !unknown.usage.details.input_recorded);
+    let page = events::page(&mut store.ledger().unwrap().db, events::EventQuery::default(), &|| false).unwrap();
+    let event = page.events.iter().find(|event| event.details.unreported).unwrap();
+    assert!(event.cost.is_none());
+    assert_eq!((event.request.credits, event.request.effort.as_deref()), (Some(1.25), Some("high")));
 }
 
 #[test]

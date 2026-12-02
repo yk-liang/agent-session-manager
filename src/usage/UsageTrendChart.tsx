@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { formatTokens, formatCount, formatUsd } from "./format";
-import { costDisplay, costGapNotes, type TrendMetric } from "./metrics";
+import { costDisplay, costGapNotes, tokenTotalDisplay, type TrendMetric } from "./metrics";
 import { TREND_METRIC_NAMES, type StackedSeries, type UsagePoint } from "./trend";
 import ChartLegend from "./ChartLegend";
 import { useTooltip, type TooltipContent } from "./UsageTooltip";
@@ -11,6 +11,11 @@ const TOP = 14;
 const BASE = 172;
 const HEIGHT = 200;
 
+const EMPTY_TEXT: Record<TrendMetric, string> = {
+  tokens: "所选范围暂无 Token 记录",
+  requests: "所选范围暂无记录",
+  cost: "所选范围暂无可估算的费用",
+};
 const formatValue = (metric: TrendMetric, value: number) => (metric === "cost" ? formatUsd(value) : metric === "tokens" ? formatTokens(value) : formatCount(value));
 
 function barPath(x: number, y: number, w: number, h: number, r: number) {
@@ -67,6 +72,11 @@ export default function UsageTrendChart({ points, series, metric, hourly }: {
 
   const formatTotal = (index: number) => {
     const point = points[index];
+    if (metric === "tokens") {
+      // 时段用量未知时显示项也未知；隐藏部分序列时合计只取显示值。
+      const bucket = tokenTotalDisplay(point);
+      return hidden.size && !bucket.missing ? formatTokens(totals[index]) : bucket.text;
+    }
     if (metric !== "cost") return formatValue(metric, totals[index]);
     const costUsd = point.costUsd == null && point.recordCount > 0 ? null : totals[index];
     return costDisplay({ ...point, costUsd }).text;
@@ -131,7 +141,7 @@ export default function UsageTrendChart({ points, series, metric, hourly }: {
     });
 
   if (!series.length) {
-    return <div className="usage-chart-empty">{metric === "cost" ? "所选范围暂无可估算的费用" : "所选范围暂无记录"}</div>;
+    return <div className="usage-chart-empty">{EMPTY_TEXT[metric]}</div>;
   }
   const metricName = TREND_METRIC_NAMES[metric];
   const activeText = active != null && points[active]

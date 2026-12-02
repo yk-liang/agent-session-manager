@@ -27,8 +27,10 @@ pub(in crate::usage) fn covers_observations(current: &FileCache, old: &FileCache
             .ok().as_ref() == Some(&old.tail)
 }
 
-// v0.1.33–v0.1.39 发布的 JSONL 解析版本为 3。
-pub(super) const PARSER_VERSION: u8 = 4;
+// v0.1.33–v0.1.39 发布的 JSONL 解析版本为 3，v0.1.40–v0.1.41 为 4。
+pub(super) fn parser_version(agent: &str) -> u8 {
+    if agent == "qoder" { 5 } else { 4 }
+}
 
 fn fingerprint(path: &Path, start: u64, len: u64) -> std::io::Result<String> {
     let mut f = open_jsonl(path)?;
@@ -53,7 +55,8 @@ pub(in crate::usage) fn read(
     force: bool,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(FileCache, u64), String> {
-    let force = force || old.is_some_and(|old| old.parser_version != PARSER_VERSION);
+    let version = parser_version(agent);
+    let force = force || old.is_some_and(|old| old.parser_version != version);
     let io_error = |e: std::io::Error| e.to_string();
     let current = stamp(path).map_err(io_error)?;
     if !force && old.is_some_and(|old| old.stamps == [current.clone()]) {
@@ -101,7 +104,7 @@ pub(in crate::usage) fn read(
     let mut bytes_read = 0;
     let mut line = Vec::new();
     result.pending = false;
-    result.parser_version = PARSER_VERSION;
+    result.parser_version = version;
     loop {
         if cancel() {
             return Err("统计已取消".into());

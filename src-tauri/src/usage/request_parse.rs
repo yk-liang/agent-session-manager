@@ -68,6 +68,9 @@ pub struct RequestMeta {
     pub parent_session_id: Option<String>,
     pub effort: Option<String>,
     pub tier: Option<String>,
+    /// Qoder 按请求记录的 Credits 消耗。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
     pub version: Option<String>,
     pub source: Option<String>,
     pub stop: Option<String>,
@@ -123,6 +126,7 @@ impl RequestMeta {
             parent_session_id,
             effort,
             tier,
+            credits,
             version,
             source,
             stop,
