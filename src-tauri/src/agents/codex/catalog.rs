@@ -49,7 +49,7 @@ impl Scan {
         let groups = history::group_pages(pages);
         let relations = thread::Relations::new(&groups, thread::spawn_edges_warned(&self.root, &mut warnings));
         let mut items = Vec::with_capacity(groups.len());
-        for (id, pages) in &groups {
+        for pages in groups.values() {
             let archived = storage::is_archived(&self.root, &pages.last().unwrap().path);
             if archived && !self.filter.include_archived {
                 continue;
@@ -69,7 +69,7 @@ impl Scan {
             match result {
                 Ok((mut meta, ws)) => {
                     warnings.extend(ws);
-                    relations.apply(id, &mut meta);
+                    relations.apply(pages, &mut meta);
                     if !self.filter.include_empty && !meta.stats_pending && meta.is_empty() {
                         continue;
                     }

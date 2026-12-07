@@ -306,11 +306,26 @@ fn read_rollout(
         let ordinal = envelope
             .ordinal
             .and_then(|v| serde_json::from_str::<u64>(v.get()).ok());
-        if limit
-            .ordinal
-            .is_some_and(|end| ordinal.is_some_and(|n| n >= end))
-        {
-            continue;
+        let kind = envelope
+            .kind
+            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+            .unwrap_or_default();
+        let rtype = kind.as_str();
+        if let Some(end) = limit.ordinal {
+            // 始终解析文件头以核验身份。只有序号边界时，无法定位的正文不能混入共同历史。
+            if seen_meta || rtype != "session_meta" {
+                if ordinal.is_some_and(|n| n >= end) {
+                    if limit.bytes.is_none() {
+                        break;
+                    }
+                    continue;
+                }
+                if ordinal.is_none() && limit.bytes.is_none() {
+                    return super::ParseOutcome::Failed(format!(
+                        "历史分页缺少记录序号，无法确认读取边界：{path:?}"
+                    ));
+                }
+            }
         }
         if let (Some(start), Some(n), true) = (parsed.fork_start, ordinal, copies_parent) {
             if n < start {
@@ -320,11 +335,6 @@ fn read_rollout(
                 parsed.inherited = parsed.events.len();
             }
         }
-        let kind = envelope
-            .kind
-            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
-            .unwrap_or_default();
-        let rtype = kind.as_str();
         let timestamp = envelope
             .timestamp
             .and_then(|v| serde_json::from_str::<String>(v.get()).ok());
@@ -636,7 +646,7 @@ fn read_rollout(
                 path
             ));
         }
-        if limit.bytes.is_none() {
+        if limit.bytes.is_none() && limit.ordinal.is_none() {
             parsed.decoded_size_bytes = Some(offset);
         }
     }
@@ -759,13 +769,15 @@ fn read_session_mode(
     let pages = history::read_headers(&paths, &mut warnings, &|| false)?;
     let groups = history::group_pages(pages);
     let pages = groups.get(session_id).ok_or("未找到该 Codex 会话")?;
-    let (mut detail, ws) = history::read(pages, mode)?;
+    let (mut detail, ws) = history::read_history(pages, mode, Some(&groups))?;
     thread::Relations::new(&groups, thread::spawn_edges_warned(root, &mut warnings))
-        .apply(session_id, &mut detail.meta);
-    if detail.inherited > 0 {
-        let parent = pages[0].header.forked_from.as_ref().and_then(|id| groups.get(id));
+        .apply(pages, &mut detail.meta);
+    // 只有子智能体自带的精简副本需要按消息 ID 补全。普通分支已按分叉边界还原。
+    let first = &pages[0].header;
+    if detail.inherited > 0 && first.fork_start.is_some() && first.history_base.is_none() {
+        let parent = first.forked_from.as_ref().and_then(|id| groups.get(id));
         // 父会话缺少分页时可能只剩部分历史，此时保留子会话自带的副本。
-        if let Some(Ok((parent, ws))) = parent.map(|pages| history::read(pages, mode)) {
+        if let Some(Ok((parent, ws))) = parent.map(|pages| history::read_history(pages, mode, Some(&groups))) {
             if ws.is_empty() {
                 history::adopt_parent_history(&mut detail, parent.events);
             }

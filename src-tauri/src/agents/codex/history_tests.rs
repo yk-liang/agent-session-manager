@@ -175,6 +175,7 @@ fn paginated_history_is_one_session_with_bounded_ordered_detail_and_search() {
     let meta = &catalog.sessions[0];
     assert_eq!(meta.title.as_deref(), Some("same title"));
     assert_eq!(meta.source_files.len(), 2, "助手消息独占的分段也必须保留");
+    assert!(meta.codex.as_ref().unwrap().forked_from_id.is_none(), "同一会话分页不是用户分支");
     assert_eq!(meta.real_user_count, 1);
     assert_eq!(meta.assistant_text_count, 2);
     assert_eq!(

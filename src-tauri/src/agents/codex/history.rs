@@ -1,4 +1,4 @@
-//! 同一逻辑会话的分页日志：解析历史引用与有效前缀，统一供列表、详情、搜索使用。
+//! 解析 Codex 分页日志。详情沿分叉边界恢复共同历史，目录和搜索按会话自身的记录统计。
 use super::*;
 use crate::agents::{catalog_cache::FileCache, check_catalog_cancelled};
 use serde::Deserialize;
@@ -175,7 +175,9 @@ pub(super) fn scan_headers(
     Ok(pages)
 }
 
-pub(super) fn group_pages(pages: Vec<Page>) -> BTreeMap<String, Vec<Page>> {
+pub(super) type PageGroups = BTreeMap<String, Vec<Page>>;
+
+pub(super) fn group_pages(pages: Vec<Page>) -> PageGroups {
     let mut groups: BTreeMap<String, Vec<Page>> = BTreeMap::new();
     for page in pages {
         groups
@@ -186,9 +188,8 @@ pub(super) fn group_pages(pages: Vec<Page>) -> BTreeMap<String, Vec<Page>> {
     groups
 }
 
-fn storage_stem(page: &Page) -> &str {
-    let name = page
-        .path
+fn storage_stem(path: &Path) -> &str {
+    let name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or_default();
@@ -198,63 +199,107 @@ fn storage_stem(page: &Page) -> &str {
 }
 
 fn storage_id(page: &Page) -> String {
-    let stem = storage_stem(page);
+    let stem = storage_stem(&page.path);
     // 文件名仅用来定位 history_base 引用的物理页；会话身份始终来自已解析的 session_meta。
     stem.rsplit_once('_')
         .map(|(_, id)| id.to_string())
         .unwrap_or_else(|| page.header.session_id.clone())
 }
 
-pub(super) fn resolve(pages: &[Page]) -> (Vec<(usize, ReadLimit)>, Vec<String>) {
-    if pages.is_empty() {
-        return (vec![], vec![]);
-    }
-    if !pages.iter().all(|p| p.header.paginated) {
-        return (
-            (0..pages.len())
-                .map(|i| (i, ReadLimit::default()))
-                .collect(),
-            vec![],
-        );
-    }
-    let mut by_id = HashMap::new();
-    for (index, page) in pages.iter().enumerate() {
-        if by_id.insert(storage_id(page), index).is_some() {
-            return (
-                vec![(pages.len() - 1, ReadLimit::default())],
-                vec!["历史分页的物理标识重复，无法确定日志顺序".into()],
-            );
+pub(super) fn is_root_page(path: &Path, session_id: &str) -> bool {
+    storage_stem(path).strip_suffix(session_id).is_some_and(|prefix| prefix.ends_with('-'))
+}
+
+/// 续页可能重复携带 forked_from_id；只有以本会话 ID 命名的起始页可以跨到祖先会话。
+fn fork_parent(page: &Page) -> Option<&str> {
+    let parent = page.header.forked_from.as_deref()?;
+    (parent != page.header.session_id && is_root_page(&page.path, &page.header.session_id))
+        .then_some(parent)
+}
+
+fn index_pages(pages: &[Page]) -> Result<HashMap<String, &Page>, String> {
+    let mut index = HashMap::new();
+    for page in pages {
+        if index.insert(storage_id(page), page).is_some() {
+            return Err("历史分页的物理标识重复，无法确定日志顺序".into());
         }
     }
-    let mut current = pages.len() - 1;
+    Ok(index)
+}
+
+/// 子会话可以从父会话显示的任意一轮再次分叉，引用的物理页可能实际属于更早的祖先。
+struct PageLookup<'a> {
+    current_thread: HashMap<String, &'a Page>,
+    groups: Option<&'a PageGroups>,
+    visited_threads: HashSet<&'a str>,
+}
+
+impl<'a> PageLookup<'a> {
+    fn predecessor(&mut self, page: &'a Page, id: &str) -> Result<Option<&'a Page>, String> {
+        let mut parent = fork_parent(page);
+        loop {
+            if let Some(&previous) = self.current_thread.get(id) {
+                return Ok(Some(previous));
+            }
+            let Some(parent_id) = parent else {
+                return Err(format!("会话 {} 缺少历史分页 {id}", page.header.session_id));
+            };
+            let Some(groups) = self.groups else { return Ok(None) };
+            let Some(pages) = groups.get(parent_id) else {
+                return Err(format!("找不到父会话 {parent_id}，无法读取分叉前的历史分页 {id}"));
+            };
+            if !self.visited_threads.insert(parent_id) {
+                return Err("历史分页存在循环引用".into());
+            }
+            self.current_thread = index_pages(pages)?;
+            parent = pages.iter().find_map(fork_parent);
+        }
+    }
+}
+
+type Segment<'a> = (&'a Page, ReadLimit);
+
+fn resolve<'a>(
+    pages: &'a [Page],
+    groups: Option<&'a PageGroups>,
+) -> (Vec<Segment<'a>>, Vec<String>) {
+    let Some(mut current) = pages.last() else {
+        return (vec![], vec![]);
+    };
+    if !pages.iter().all(|p| p.header.paginated) {
+        return (pages.iter().map(|p| (p, ReadLimit::default())).collect(), vec![]);
+    }
+    let mut lookup = PageLookup {
+        current_thread: match index_pages(pages) {
+            Ok(index) => index,
+            Err(error) => return (vec![(current, ReadLimit::default())], vec![error]),
+        },
+        groups,
+        visited_threads: HashSet::from([current.header.session_id.as_str()]),
+    };
     let mut limit = ReadLimit::default();
     let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut warnings = Vec::new();
     loop {
-        if !visited.insert(current) {
+        if !visited.insert(&current.path) {
             warnings.push("历史分页存在循环引用".into());
             break;
         }
         chain.push((current, limit));
-        let Some(base) = pages[current].header.history_base.as_ref() else {
+        let Some(base) = current.header.history_base.as_ref() else {
             break;
         };
-        let Some(&previous) = by_id.get(&base.thread_id) else {
-            // fork 的父会话拥有独立逻辑 ID，不把父线程混进当前会话或计作缺失分段。
-            let page = &pages[current];
-            let parent = page.header.forked_from.as_deref();
-            // 分叉起点以本线程 ID 命名，但引用可能指向父线程后续的物理页 ID。
-            // 只有这个起点允许外部引用；子线程后续页的缺页仍须告警并阻止部分删除。
-            let fork_root = parent.is_some_and(|id| id != page.header.session_id)
-                && storage_stem(page).ends_with(&format!("-{}", page.header.session_id));
-            if parent != Some(base.thread_id.as_str()) && !fork_root {
-                warnings.push(format!(
-                    "会话 {} 缺少历史分页 {}",
-                    pages[current].header.session_id, base.thread_id
-                ));
+        if base.end_ordinal_exclusive == Some(0) {
+            break; // 从第一条记录之前分叉，没有要继承的事件。
+        }
+        let previous = match lookup.predecessor(current, &base.thread_id) {
+            Ok(Some(page)) => page,
+            Ok(None) => break,
+            Err(error) => {
+                warnings.push(error);
+                break;
             }
-            break;
         };
         if base.end_byte_offset.is_none() && base.end_ordinal_exclusive.is_none() {
             warnings.push("历史分页引用缺少有效读取边界".into());
@@ -263,7 +308,7 @@ pub(super) fn resolve(pages: &[Page]) -> (Vec<(usize, ReadLimit)>, Vec<String>) 
         // 压缩页的文件头无法确定正文长度；完整解析或读取受限前缀时再复核该边界。
         if base
             .end_byte_offset
-            .zip(pages[previous].header.decoded_size_bytes)
+            .zip(previous.header.decoded_size_bytes)
             .is_some_and(|(end, size)| end > size)
         {
             warnings.push("历史分页被截断，读取边界超出文件大小".into());
@@ -272,36 +317,69 @@ pub(super) fn resolve(pages: &[Page]) -> (Vec<(usize, ReadLimit)>, Vec<String>) 
         current = previous;
         limit = ReadLimit {
             bytes: base.end_byte_offset,
-            ordinal: base.end_ordinal_exclusive,
+            // 序号沿整条历史递增，字节偏移只属于被引用的物理页。
+            ordinal: limit.ordinal.into_iter().chain(base.end_ordinal_exclusive).min(),
         };
     }
     chain.reverse();
     (chain, warnings)
 }
 
+/// 列表、搜索只索引本会话自己的页面，避免在每个分支下重复计数或命中同一段对话。
 pub(super) fn read(pages: &[Page], mode: ReadMode) -> Result<(SessionDetail, Vec<String>), String> {
-    let latest = pages.last().ok_or("缺少 Codex 会话日志")?;
-    let (chain, mut warnings) = resolve(pages);
+    read_history(pages, mode, None)
+}
+
+pub(super) fn read_history(
+    pages: &[Page],
+    mode: ReadMode,
+    groups: Option<&PageGroups>,
+) -> Result<(SessionDetail, Vec<String>), String> {
+    let (chain, mut warnings) = resolve(pages, groups);
     // 目录统计可读取的本地片段；历史引用缺失在打开具体详情时提示，避免启动时反复告警。
     if mode == ReadMode::Summary {
         warnings.clear();
     }
+    // 每个逻辑会话单独处理去重和工具配对，使两条分支各自新增的消息保持独立。
+    let mut threads = chain.chunk_by(|(a, _), (b, _)| a.header.session_id == b.header.session_id);
+    let own = threads.next_back().ok_or("缺少 Codex 会话日志")?;
+    let mut prefix = Vec::new();
+    for ancestor in threads {
+        match read_chain(ancestor, mode, &mut warnings) {
+            Ok(part) => prefix.extend(part.events),
+            Err(error) => warnings.push(error),
+        }
+    }
+    let mut detail = read_chain(own, mode, &mut warnings)?;
+    detail.meta.size_bytes = Some(pages.iter().map(|p| p.header.size_bytes).sum());
+    detail.meta.source_files = pages.iter().map(|p| p.path.clone()).collect();
+    if !prefix.is_empty() {
+        detail.inherited += prefix.len();
+        prefix.append(&mut detail.events);
+        detail.events = prefix;
+    }
+    Ok((detail, warnings))
+}
+
+fn read_chain(
+    chain: &[Segment<'_>],
+    mode: ReadMode,
+    warnings: &mut Vec<String>,
+) -> Result<SessionDetail, String> {
+    let latest = chain.last().ok_or("缺少 Codex 会话日志")?.0;
     let mut meta = to_meta(&latest.header, None);
     meta.first_ts = None;
     meta.last_ts = None;
-    meta.size_bytes = Some(pages.iter().map(|p| p.header.size_bytes).sum());
-    meta.source_files = pages.iter().map(|p| p.path.clone()).collect();
     let mut events = Vec::new();
     let mut inherited = 0;
     let mut has_activity = false;
     let mut dedup = EventDedup::default();
     let mut activity = super::wrappers::Activity::default();
     let multiple_pages = chain.iter().filter(|(_, l)| l.bytes != Some(0)).count() > 1;
-    for (index, limit) in chain {
+    for &(page, limit) in chain {
         if limit.bytes == Some(0) {
             continue;
         }
-        let page = &pages[index];
         dedup.begin_page();
         let (parsed, ws) = read_rollout(
             &page.path,
@@ -356,15 +434,7 @@ pub(super) fn read(pages: &[Page], mode: ReadMode) -> Result<(SessionDetail, Vec
     let thread = meta.codex.as_mut().unwrap();
     thread.empty = Some(!has_activity && meta.real_user_count == 0);
     activity.remove_redundant_scripts(&mut events, &mut inherited);
-    Ok((
-        SessionDetail {
-            meta,
-            events,
-            inherited,
-            warnings: Vec::new(),
-        },
-        warnings,
-    ))
+    Ok(SessionDetail { meta, events, inherited, warnings: Vec::new() })
 }
 
 /// 子智能体分叉时 Codex 只复制精简后的父会话历史，执行记录等事件不会随副本保留。

@@ -15,12 +15,16 @@ fn compress(path: &Path) -> PathBuf {
 }
 
 fn set_fork_parent(path: &Path, parent: &str) {
+    edit_session_meta(path, |meta| meta["forked_from_id"] = json!(parent));
+}
+
+fn edit_session_meta(path: &Path, edit: impl FnOnce(&mut Value)) {
     let text = fs::read_to_string(path).unwrap();
     let mut rows: Vec<Value> = text
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    rows[0]["payload"]["forked_from_id"] = json!(parent);
+    edit(&mut rows[0]["payload"]);
     fs::write(
         path,
         rows.into_iter()
@@ -32,6 +36,7 @@ fn set_fork_parent(path: &Path, parent: &str) {
 
 #[test]
 fn fork_root_can_reference_a_parents_compressed_physical_page() {
+    use std::io::Write;
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("sessions");
     let parent = page(
@@ -61,16 +66,136 @@ fn fork_root_can_reference_a_parents_compressed_physical_page() {
         vec![message(3, "user", "fork request")],
     );
     set_fork_parent(&child, "parent");
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&parent_page).unwrap(),
+        "{}",
+        message(3, "user", "parent continued after the fork")
+    )
+    .unwrap();
     compress(&parent_page);
     compress(&child);
     let detail = read_session_in(&root, "child").unwrap();
     assert!(detail.warnings.is_empty(), "{:?}", detail.warnings);
-    assert_eq!(detail.events.len(), 1);
-    assert_eq!(detail.events[0]["message"]["content"], "fork request");
+    assert_eq!(message_texts(&detail), ["parent request", "parent answer", "fork request"]);
+    assert_eq!(detail.inherited, 2);
+    let view = read_session_mode(&root, "child", ReadMode::View).unwrap();
+    assert_eq!((view.events, view.inherited), (detail.events.clone(), 2));
+    assert_eq!(detail.meta.real_user_count, 1);
+    assert_eq!(detail.meta.title.as_deref(), Some("fork request"));
+    assert!(detail.meta.subagent.is_none());
+    assert_eq!(
+        message_texts(&read_session_in(&root, "parent").unwrap()),
+        ["parent request", "parent answer", "parent continued after the fork"]
+    );
     assert_eq!(
         CodexSource.search_events(&detail.meta).unwrap(),
-        detail.events
+        detail.events[detail.inherited..]
     );
+}
+
+fn message_texts(detail: &SessionDetail) -> Vec<&str> {
+    detail.events.iter().map(|event| event["message"]["content"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn nested_forks_can_branch_from_either_side_of_an_earlier_fork() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sessions");
+    let a = page(&root, "a", "a", 0, None, vec![
+        message(1, "user", "shared question"),
+        message(2, "assistant", "shared answer"),
+        message(3, "user", "only A"),
+    ]);
+    let b = page(&root, "b", "b", 1,
+        Some(json!({"thread_id":"a", "end_ordinal_exclusive":3})),
+        vec![message(3, "user", "B question")]);
+    // B 是侧聊，续页省略了标记；从 B 派生的普通分支也不能继承此标记。
+    edit_session_meta(&b, |meta| {
+        meta["forked_from_id"] = json!("a");
+        meta["attached_thread"] = json!(true);
+    });
+    page(&root, "b_next", "b", 2,
+        Some(json!({"thread_id":"b", "end_ordinal_exclusive":4})),
+        vec![message(4, "assistant", "B answer"), message(5, "user", "only B")]);
+    let c = page(&root, "c", "c", 3,
+        Some(json!({"thread_id":"next", "end_ordinal_exclusive":5})),
+        vec![message(5, "user", "only C")]);
+    set_fork_parent(&c, "b");
+    // D 是从 B 界面里第一轮提问处分叉的，此时那条消息仍保存在 A 的文件中。
+    let d = page(&root, "d", "d", 4,
+        Some(json!({"thread_id":"a", "end_ordinal_exclusive":2})),
+        vec![message(2, "user", "only D")]);
+    set_fork_parent(&d, "b");
+    let archived = storage::archived_root(&root);
+    fs::create_dir_all(&archived).unwrap();
+    let compressed = compress(&a);
+    fs::rename(&compressed, archived.join(compressed.file_name().unwrap())).unwrap();
+
+    let scan = catalog::Scan::new(&root, CatalogFilter { include_archived: true, ..Default::default() }, &|| false).unwrap();
+    let catalogs = [true, false, true].map(|quick| scan.read(quick, &|| false).unwrap());
+    for (id, parent, expected, inherited) in [
+        ("c", Some("b"), vec!["shared question", "shared answer", "B question", "B answer", "only C"], 4),
+        ("d", Some("b"), vec!["shared question", "only D"], 1),
+        ("b", Some("a"), vec!["shared question", "shared answer", "B question", "B answer", "only B"], 2),
+        ("a", None, vec!["shared question", "shared answer", "only A"], 0),
+    ] {
+        let detail = read_session_mode(&root, id, ReadMode::View).unwrap();
+        assert!(detail.warnings.is_empty(), "{id}: {:?}", detail.warnings);
+        assert_eq!(message_texts(&detail), expected, "{id}");
+        assert_eq!(detail.inherited, inherited, "{id}");
+        let thread = detail.meta.codex.unwrap();
+        assert_eq!(thread.forked_from_id.as_deref(), parent, "{id}");
+        assert_eq!(thread.side_chat, id == "b", "{id}");
+        for catalog in &catalogs {
+            let card = catalog.sessions.iter().find(|meta| meta.session_id == id).unwrap();
+            let card_thread = card.codex.as_ref().unwrap();
+            assert_eq!(card_thread.forked_from_id, thread.forked_from_id, "{id}");
+            assert_eq!(card_thread.side_chat, thread.side_chat, "{id}");
+        }
+    }
+}
+
+#[test]
+fn unresolved_fork_prefix_preserves_the_child_without_guessing_parent_messages() {
+    for base in [
+        json!({"thread_id":"unrelated", "end_ordinal_exclusive":2}),
+        json!({"thread_id":"missing", "end_ordinal_exclusive":2}),
+        json!({"thread_id":"parent"}),
+        json!({"thread_id":"parent", "end_byte_offset":u64::MAX}),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("sessions");
+        for id in ["parent", "unrelated"] {
+            page(&root, id, id, 0, None, vec![message(1, "user", "other history")]);
+        }
+        let child = page(&root, "child", "child", 1, Some(base), vec![message(2, "user", "child")]);
+        set_fork_parent(&child, "parent");
+        let detail = read_session_in(&root, "child").unwrap();
+        assert!(!detail.warnings.is_empty());
+        assert_eq!((message_texts(&detail), detail.inherited), (vec!["child"], 0));
+    }
+}
+
+#[test]
+fn fork_with_unnumbered_parent_messages_requires_a_byte_boundary() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sessions");
+    let mut shared = message(1, "user", "shared");
+    shared.as_object_mut().unwrap().remove("ordinal");
+    let a = page(&root, "a", "a", 0, None, vec![shared]);
+    let cutoff = a.metadata().unwrap().len();
+    writeln!(fs::OpenOptions::new().append(true).open(a).unwrap(), "{}", message(2, "user", "only A")).unwrap();
+    for (id, base, expected) in [
+        ("with-offset", json!({"thread_id":"a", "end_byte_offset":cutoff}), vec!["shared", "branch"]),
+        ("only-ordinal", json!({"thread_id":"a", "end_ordinal_exclusive":2}), vec!["branch"]),
+    ] {
+        let child = page(&root, id, id, 1, Some(base), vec![message(2, "user", "branch")]);
+        set_fork_parent(&child, "a");
+        let detail = read_session_in(&root, id).unwrap();
+        assert_eq!(message_texts(&detail), expected);
+        assert_eq!(detail.warnings.is_empty(), id == "with-offset");
+    }
 }
 
 #[test]

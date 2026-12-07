@@ -13,6 +13,12 @@ pub struct ThreadMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_source: Option<String>,
     pub can_resume: bool,
+    /// Codex 记录的直接来源会话 ID。仅有 history_base 的分页引用不代表用户创建了分支。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_from_id: Option<String>,
+    /// Codex 在侧聊自身的 session_meta 中记录 attached_thread，续页可能省略该标记。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub side_chat: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty: Option<bool>,
 }
@@ -182,10 +188,17 @@ impl Relations {
         self.0.is_child(id)
     }
 
-    pub fn apply(&self, id: &str, meta: &mut SessionMeta) {
-        meta.subagent = self.0.subagent(id);
+    pub fn apply(&self, pages: &[Page], meta: &mut SessionMeta) {
+        meta.subagent = self.0.subagent(&meta.session_id);
+        let thread = meta.codex.as_mut().unwrap();
+        thread.forked_from_id = pages
+            .iter()
+            .filter_map(|page| page.header.forked_from.as_deref())
+            .find(|&id| id != meta.session_id && super::valid_thread_id(id))
+            .map(str::to_owned);
+        thread.side_chat = meta.subagent.is_none() && pages.iter().any(|page| page.header.attached_thread);
         if meta.subagent.is_some() {
-            meta.codex.as_mut().unwrap().can_resume = false;
+            thread.can_resume = false;
         }
     }
 
