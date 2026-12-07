@@ -76,8 +76,26 @@ pub struct RecordedFields {
     pub cache_read_recorded: bool,
     pub cache_write_recorded: bool,
     pub reasoning_recorded: bool,
+    /// 记录了计量但服务端没有回传 Token，与没有计量的请求不同，用量和费用都未知。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreported: bool,
 }
 impl RecordedFields {
+    /// Qoder 服务端只回传 Credits 时，CLI 仍把 Token 计数写成 0，而真实请求的输入不会为 0。
+    /// 读取请求时识别，各版本写入的记录都按同一口径统计。
+    pub fn read_unreported(&mut self, agent: &str, tokens: &Tokens) {
+        if matches!(agent, "qoder" | "qoder-cn")
+            && self.input_recorded
+            && *tokens == Tokens::default()
+        {
+            *self = Self {
+                input_incomplete: true,
+                output_incomplete: true,
+                unreported: true,
+                ..Default::default()
+            };
+        }
+    }
     pub fn merge(&mut self, other: &Self) {
         self.input_recorded |= other.input_recorded;
         self.output_recorded |= other.output_recorded;
@@ -86,6 +104,7 @@ impl RecordedFields {
         self.cache_read_recorded |= other.cache_read_recorded;
         self.cache_write_recorded |= other.cache_write_recorded;
         self.reasoning_recorded |= other.reasoning_recorded;
+        self.unreported |= other.unreported;
     }
     pub fn refine(&mut self, other: &Self) {
         let input_incomplete = self.input_incomplete && other.input_incomplete;
@@ -202,6 +221,9 @@ pub(super) struct ParserState {
     pub created_at: Option<i64>,
     #[serde(default)]
     pub compactions: std::collections::BTreeSet<String>,
+    /// Qoder 最近一次运行配置中的推理强度。
+    #[serde(default)]
+    pub runtime_effort: Option<String>,
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct HistoryBase {

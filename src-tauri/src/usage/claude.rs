@@ -47,6 +47,10 @@ pub(super) fn read_line(
         }
         return;
     }
+    if agent == "qoder" && outer["type"] == "runtime-config" {
+        file.state.runtime_effort = string(&outer["reasoningEffort"]);
+        return;
+    }
     let nested = (outer["type"] == "progress")
         .then(|| outer.pointer("/data/message"))
         .flatten()
@@ -170,8 +174,11 @@ pub(super) fn read_line(
             .or_else(|| sidechain.then(|| "sidechain".into())),
         subagent_id,
         parent_session_id,
-        effort: field("effort").or_else(|| start.and_then(|start| start.effort.clone())),
+        effort: field("effort")
+            .or_else(|| start.and_then(|start| start.effort.clone()))
+            .or_else(|| file.state.runtime_effort.clone()),
         tier,
+        credits: usage["credits"].as_f64().filter(|_| agent == "qoder"),
         status: failed.then_some(RequestOutcome::Failed),
         error,
         stop,

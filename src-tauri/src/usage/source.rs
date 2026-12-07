@@ -124,7 +124,7 @@ impl<'a> Source<'a> {
             return failures::PARSER_VERSION;
         }
         match self {
-            Self::JsonLines(_) => jsonl::PARSER_VERSION,
+            Self::JsonLines(agent) => jsonl::parser_version(agent),
             Self::OpenCode => opencode::PARSER_VERSION,
             Self::Antigravity => antigravity::PARSER_VERSION,
         }

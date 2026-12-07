@@ -48,6 +48,8 @@ export default function RequestDetail({ event, client, session, project, copyFee
     ["请求时间", requestTime(request)],
     ["计时说明", timing],
     ["结束原因", stop],
+    // 12 位有效数字去掉日志里的浮点误差（如 1.6824060000000003），不截断实际的小数位。
+    ["Credits", request.credits != null && String(Number(request.credits.toPrecision(12)))],
     ["客户端", client],
     ["项目", project && copyValue(project, "项目路径")],
   ] as const).filter(([, value]) => Boolean(value));
