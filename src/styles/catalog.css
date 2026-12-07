@@ -259,6 +259,8 @@
   grid-area: 1 / 1 / 2 / -1;
   grid-template-columns: subgrid;
   width: 100%;
+  /* WebKit 拖窄网格时需要按换行后的内容计算按钮高度，底部标签行才能随之下移。 */
+  height: max-content;
   text-align: left;
   padding: 10px 12px;
   border: 0;

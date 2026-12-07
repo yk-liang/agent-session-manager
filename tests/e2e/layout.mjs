@@ -23,12 +23,35 @@ const expectSizes = async (sidebar, sessions) => page.waitForFunction(({ sidebar
   Math.abs(document.querySelector(".sidebar").getBoundingClientRect().width - sidebar) < 1
   && (sessions === undefined || Math.abs(document.querySelector(".session-list").getBoundingClientRect().width - sessions) < 1), { sidebar, sessions });
 const saved = () => page.evaluate((key) => localStorage.getItem(key), storageKey);
-async function drag(divider, delta) {
+async function drag(divider, delta, whileHeld) {
   const box = await divider.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + 100);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + delta, box.y + 100, { steps: 6 });
-  await page.mouse.up();
+  try {
+    if (whileHeld) await whileHeld();
+  } finally {
+    await page.mouse.up();
+  }
+}
+async function checkCardRows(wrapped) {
+  // 卡片换行后，ResizeObserver 和虚拟列表各需要一帧更新行高与下一张卡片的位置。
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
+  const rows = await page.locator(".session-card").evaluateAll(cards => cards.slice(0, -1).slice(0, 4).map((card, i) => {
+    const box = selector => card.querySelector(selector).getBoundingClientRect();
+    const stats = box(".session-card-stats"), footer = box(".session-card-path");
+    return {
+      wrapped: stats.top >= box(".model-label").bottom,
+      footerGap: footer.top - stats.bottom,
+      nextGap: cards[i + 1].getBoundingClientRect().top - card.getBoundingClientRect().bottom,
+    };
+  }));
+  assert.ok(rows.length >= 2);
+  for (const row of rows) {
+    assert.equal(row.wrapped, wrapped, JSON.stringify(row));
+    assert.ok(row.footerGap >= 3, `统计行与底部路径重叠：${JSON.stringify(row)}`);
+    assert.ok(Math.abs(row.nextGap - 6) <= 1, `相邻卡片间距错误：${JSON.stringify(row)}`);
+  }
 }
 async function checkBounds() {
   const current = await sizes();
@@ -41,9 +64,9 @@ try {
   await page.addInitScript(() => {
     const sessions = Array.from({ length: 60 }, (_, i) => ({
       sessionId: `layout-${i}`, projectDir: `project-${i}`, title: `布局测试会话 ${i}`,
-      cwd: `/tmp/layout/project-${i}`, model: "auto", firstTs: null, lastTs: null,
-      userCount: 1, assistantCount: 1, realUserCount: 1, assistantTextCount: 1,
-      sizeBytes: 1024, hasTranscript: true,
+      cwd: `/tmp/layout/project-${i}`, model: "gpt-6.2-astra", firstTs: null, lastTs: null,
+      userCount: 22, assistantCount: 121, realUserCount: 22, assistantTextCount: 121,
+      sizeBytes: 35127296, hasTranscript: true,
     }));
     window.__TAURI_INTERNALS__ = { transformCallback: (cb) => cb, invoke: async (command, args) => {
       if (command === "list_agents") return [
@@ -80,6 +103,19 @@ try {
   assert.ok(await prompt.isVisible());
   await checkBounds();
   pass("both dividers resize actual panels without replacing the open conversation");
+
+  await drag(listDivider, -170, async () => {
+    await expectSizes(300, 270);
+    await checkCardRows(true);
+  });
+  await checkCardRows(true);
+  await page.locator(".session-card").first().hover();
+  await checkCardRows(true);
+  await drag(listDivider, 170, async () => {
+    await expectSizes(300, 440);
+    await checkCardRows(false);
+  });
+  pass("wrapped statistics, footers and neighboring cards fit while resizing and on hover");
 
   const project = page.locator(".sidebar-project-list .project-item").first();
   await project.click();
