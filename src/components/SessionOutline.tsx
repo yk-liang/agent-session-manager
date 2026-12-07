@@ -5,7 +5,7 @@ import useDismiss from "./useDismiss";
 
 type Entry = { idx: number; text: string };
 /** 子会话的分叉点：`at` 位于继承事件与子会话事件之间，导览在这里画分叉线。 */
-type Fork = { at: number; title?: string };
+type Fork = { at: number; label: string; title?: string };
 
 function outlineSnippet(text: string) {
   const line = text.replace(/\s+/g, " ").trim();
@@ -62,7 +62,7 @@ export function useSessionOutline(
       const inherited = number < 1;
       return <li key={idx}>
         <button ref={active === idx ? currentItem : undefined} type="button" className={`toc-item btn-ghost${inherited ? " inherited" : ""}`}
-          title={snippets[index]} aria-label={inherited ? `分叉前的提问：${snippets[index]}` : `第 ${number} 条提问：${snippets[index]}`}
+          title={snippets[index]} aria-label={inherited ? `继承的提问：${snippets[index]}` : `第 ${number} 条提问：${snippets[index]}`}
           aria-current={active === idx ? "location" : undefined} data-passed={index < current}
           onClick={() => jump(idx)}>
           <span className="toc-node" aria-hidden="true" />
@@ -74,7 +74,9 @@ export function useSessionOutline(
       </li>;
     });
     if (fork) list.splice(ownStart, 0, <li key="fork" className="toc-fork">
-      <button type="button" title={fork.title} aria-label="跳到分叉点" onClick={() => jump(fork.at)}><span>分叉点</span></button>
+      <button type="button" title={fork.title} aria-label={`跳到 ${fork.label}`} onClick={() => jump(fork.at)}>
+        <span>{fork.label}</span>
+      </button>
     </li>);
     return list;
   }, [active, current, entries, fork, jump, ownStart, snippets]);
@@ -108,7 +110,12 @@ export function useSessionOutline(
     navigation: <nav className="toc" id={id} ref={panel} aria-label="对话导览" data-open={open} data-collapsed={collapsed}>
       <div className="toc-head">
         <div className="toc-heading">
-          <div className="toc-title"><strong>对话导览</strong><span className="status-tag">{entries.length - ownStart} 条提问</span></div>
+          <div className="toc-title">
+            <strong>对话导览</strong>
+            <span className="status-tag" title={ownStart > 0 ? `继承 ${ownStart} 条，本会话新增 ${entries.length - ownStart} 条` : undefined}>
+              {entries.length} 条提问
+            </span>
+          </div>
           <div className="toc-controls">
             <button type="button" className="btn-icon btn-ghost" title="上一条提问（Alt + ↑）" aria-label="上一条提问" disabled={!previous} onClick={() => previous && jump(previous.idx, false)}><UiIcon icon={ArrowUp} /></button>
             <button type="button" className="btn-icon btn-ghost" title="下一条提问（Alt + ↓）" aria-label="下一条提问" disabled={!next} onClick={() => next && jump(next.idx, false)}><UiIcon icon={ArrowDown} /></button>

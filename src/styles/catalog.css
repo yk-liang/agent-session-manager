@@ -202,6 +202,7 @@
 }
 .session-card:has(> .session-card-path) .session-card-selection { padding-bottom: 6px; }
 
+.session-card > .session-card-selection > * { z-index: 1; }
 .session-card-selection .checkbox-box { margin-top: 2px; }
 .session-card-content { min-width: 0; flex: 1; }
 .session-card.empty :is(.session-card-open, .session-card-path) { opacity: 0.55; }
@@ -264,7 +265,7 @@
   background: transparent;
 }
 
-.session-card-open::after {
+.session-card > :is(.session-card-open, .session-card-selection)::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -442,14 +443,19 @@
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   min-width: 0;
   padding: 0 12px 10px;
   pointer-events: none;
 }
 
 .session-card:has(.session-card-selection) .session-card-path { padding-inline-start: 34px; }
-.session-path-slot { display: flex; flex: 1; min-width: 0; }
+.session-fork-label {
+  --tone-fg: color-mix(in srgb, var(--text-dim) 70%, var(--info));
+  --tone-border: var(--border-raised);
+}
+.session-path-slot { display: flex; flex: 1 1 5em; min-width: 0; }
 .session-children-toggle {
   position: relative;
   z-index: 1;

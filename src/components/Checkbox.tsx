@@ -5,12 +5,13 @@ interface CheckboxProps {
   checked: boolean;
   disabled?: boolean;
   "aria-label"?: string;
+  "aria-description"?: string;
   onChange: (checked: boolean) => void;
 }
 
-export function Checkbox({ checked, disabled, onChange, "aria-label": label }: CheckboxProps) {
+export function Checkbox({ checked, disabled, onChange, ...aria }: CheckboxProps) {
   return <span className="checkbox-box">
-    <input type="checkbox" checked={checked} disabled={disabled} aria-label={label}
+    <input type="checkbox" checked={checked} disabled={disabled} {...aria}
       onChange={event => onChange(event.target.checked)} />
     <UiIcon icon={Check} size={12} className="checkbox-check" />
   </span>;

@@ -22,6 +22,13 @@ export function displaySessionId(session: SessionMeta): string {
   return session.subagent?.id ?? session.sessionId;
 }
 
+/** 侧聊也有 fork 来源；子智能体单独由会话树表示。 */
+export function sessionForkLabel(session: SessionMeta): "side chat" | "branch" | undefined {
+  if (!session.codex || session.subagent) return;
+  if (session.codex.sideChat) return "side chat";
+  return session.codex.forkedFromId ? "branch" : undefined;
+}
+
 export function isEmptySession(session: SessionMeta) {
   const thread = session.codex;
   return thread && (!thread.canResume || ["exec", "mcp", "appServer"].includes(thread.source ?? "")) && thread.empty !== undefined

@@ -13,7 +13,7 @@ import { DEFAULT_VISIBILITY, rowEndsWithMessage, sessionContent, visibleSegments
 import { useUiPreference } from "../useUiPreference";
 import { eventMatches, eventTextParts } from "../conversationText";
 import type { AgentInfo, ConversationSearchTarget, SessionDetail as Detail, SessionMeta } from "../types";
-import { displaySessionId, formatLocalDateTime, formatMessageTimestamp, sessionKey } from "../utils";
+import { displaySessionId, formatLocalDateTime, formatMessageTimestamp, sessionForkLabel, sessionKey } from "../utils";
 import { historicalModels } from "../models";
 import ReadDiagnostics from "./ReadDiagnostics";
 import UiIcon from "./UiIcon";
@@ -86,11 +86,16 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
     : visibleSegments(content.rows, visibility, inherited), [content, visibility, inherited]);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const inheritedOpen = reading.expanded.get(INHERITED_OPEN) ?? false;
+  const boundaryLabel = sessionForkLabel(meta) ?? "分叉点";
   const fork = useMemo(() => {
     if (!inherited) return;
     const time = detail.events.find((event, index) => index >= inherited && event.timestamp)?.timestamp;
-    return { at: inherited - 0.5, title: time && `${formatMessageTimestamp(time)} 从父会话分叉` };
-  }, [detail.events, inherited]);
+    return {
+      at: inherited - 0.5,
+      label: boundaryLabel,
+      title: time && `${boundaryLabel} · ${formatMessageTimestamp(time)}`,
+    };
+  }, [detail.events, inherited, boundaryLabel]);
   const items = useMemo((): ListItem[] => {
     const own = segments.own.map(row => ({ key: row.index, row }));
     if (!fork) return own;
@@ -201,7 +206,7 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
                 if (!item.row) {
                   return <div {...placement} tabIndex={-1} title={fork?.title} className="event-group fork-line" id={`ev-${item.key}`} key={row.key}>
                     <button type="button" className="btn-sm" aria-expanded={inheritedOpen} onClick={toggleInherited}>
-                      {inheritedOpen ? "收起分叉前的消息" : `显示分叉前的 ${content.inheritedMessages} 条消息`}
+                      {boundaryLabel} · {inheritedOpen ? "收起共同历史" : `展开共同历史（${content.inheritedMessages} 条消息）`}
                       <UiIcon icon={ChevronDown} size={14} className="fork-chevron" />
                     </button>
                   </div>;

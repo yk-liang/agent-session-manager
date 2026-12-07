@@ -3,7 +3,7 @@ import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import type { AgentInfo, CatalogFilter, ConversationSearchHit, SessionDeleteFailure, SessionMeta } from "../types";
 import { ChevronRight } from "lucide-react";
 import UiIcon from "./UiIcon";
-import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionKey, shortPath } from "../utils";
+import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionForkLabel, sessionKey, shortPath } from "../utils";
 import type { SessionListRow } from "../sessionTree";
 import { QODER_CN } from "../sessionSources";
 import ModelLabel from "./ModelLabel";
@@ -219,10 +219,12 @@ export default function SessionList({
             const isEmpty = statsKnown && isEmptySession(s);
             const hit = searchHits.get(key);
             const title = s.title || "无标题";
+            const forkLabel = sessionForkLabel(s);
             const hidePath = hiddenPathSessionKeys?.has(key) ?? false;
             const displayPath = displayRoots?.get(key) ?? s.cwd;
             const copyPath = s.cwd ?? displayPath;
-            const cardTitle = hidePath ? s.cwd ?? undefined : undefined;
+            const sourceHint = forkLabel && s.codex?.forkedFromId ? `源会话 ${s.codex.forkedFromId}` : undefined;
+            const cardTitle = [hidePath && s.cwd, sourceHint].filter(Boolean).join("\n") || undefined;
             const orphan = !!s.subagent?.orphan;
             const cardClass = `session-card${selectedSessionKey === key ? " active" : ""}${isEmpty ? " empty" : ""}${s.archived ? " archived" : ""}${orphan ? " orphan" : ""}${depth ? " child" : ""}`;
             const body = (
@@ -267,7 +269,7 @@ export default function SessionList({
             const canToggle = childCount > 0;
             const isExpanded = expanded.has(key);
             const hidesSelection = hidingSessionKey === key;
-            const footer = canToggle || pathButton ? (
+            const footer = canToggle || forkLabel || pathButton ? (
               <div className="session-card-path">
                 {canToggle && <button type="button" className="status-tag session-children-toggle"
                   aria-expanded={isExpanded}
@@ -277,6 +279,7 @@ export default function SessionList({
                   {childCount} 个子会话
                   {hidesSelection && <span className="session-children-dot" aria-hidden="true" />}
                 </button>}
+                {forkLabel && <span className="status-tag session-fork-label">{forkLabel}</span>}
                 {pathButton && <div className="session-path-slot">{pathButton}</div>}
               </div>
             ) : null;
@@ -292,12 +295,13 @@ export default function SessionList({
                     <label className="session-card-selection" title={deletableKeys.has(key) ? undefined : "此会话为只读"}>
                       <Checkbox checked={checkedSessionKeys.has(key)} onChange={() => onSelect(s)}
                         disabled={disabled || busy || searchPending || !deletableKeys.has(key)}
+                        aria-description={forkLabel}
                         aria-label={`选择会话：${title}（${s.projectDir}）`} />
                       <span className="session-card-content">{body}</span>
                     </label>
                   ) : (
                     <>
-                      <button type="button" className="session-card-open" onClick={() => onSelect(s)} disabled={disabled}>
+                      <button type="button" className="session-card-open" aria-description={forkLabel} onClick={() => onSelect(s)} disabled={disabled}>
                         {body}
                       </button>
                       {rowAgent && <SessionActions agent={rowAgent} session={s} onRequestDelete={onRequestDelete}

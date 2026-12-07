@@ -23,6 +23,8 @@ export interface CodexThread {
   source?: string;
   threadSource?: string;
   canResume: boolean;
+  forkedFromId?: string;
+  sideChat?: boolean;
   empty?: boolean;
 }
 
