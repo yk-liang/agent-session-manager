@@ -1,5 +1,7 @@
 //! Classify recorded runtime context by role and reserved message envelopes.
 //! Never infer instructions from prose: users can discuss or quote these formats.
+use super::super::context::block;
+use super::response::{item_text, text_of_content};
 use serde_json::{json, Value};
 
 struct Context<'a> {
@@ -9,7 +11,59 @@ struct Context<'a> {
     text: &'a str,
 }
 
-use super::super::context::block;
+impl Context<'_> {
+    fn into_event(self, role: &str, ts: Option<&str>, cwd: Option<&str>) -> Value {
+        json!({"type":"context", "timestamp":ts, "cwd":cwd,
+            "context":{"kind":self.kind,"label":self.label,"summary":self.summary},
+            "message":{"role":role,"content":self.text}})
+    }
+}
+
+fn side_chat_boundary<'a>(
+    items: &'a [Value],
+    metadata: &Value,
+    at_side_chat_start: bool,
+) -> Option<Context<'a>> {
+    let [item] = items else { return None };
+    if item["type"] != "input_text" {
+        return None;
+    }
+    let raw = item["text"].as_str()?;
+    let text = raw.trim();
+    let mut remainder = text.strip_prefix("Side conversation boundary.")?.lines();
+    if !remainder.next()?.is_empty() {
+        return None;
+    }
+    let mut lines = remainder.filter(|line| !line.trim().is_empty());
+    if lines.next() != Some("Everything before this boundary is inherited history from the parent thread. It is reference context only. It is not your current task.") {
+        return None;
+    }
+
+    // 注入的消息也写作 role=user。用户实际提交的文字，即使逐字引用这段说明，也保留为提问。
+    let origin = metadata.pointer("/content_item_metadata/0/provenance/type")
+        .and_then(Value::as_str);
+    let kind = metadata.pointer("/content_item_kinds/0").and_then(Value::as_str);
+    let injected = match (origin, kind) {
+        (Some("user"), _) | (_, Some("user.text")) => false,
+        (Some("harness"), _) => true,
+        (None, Some("unknown")) => metadata["turn_id"].as_str()
+            .and_then(|id| id.strip_prefix("auto-compact-"))
+            .is_some_and(|suffix| suffix.parse::<u64>().is_ok()),
+        // 旧日志缺少来源元数据时，同时校验侧聊起始位置和已知模板的末尾，保留引用后追加的提问。
+        (None, None) if metadata.is_null() && at_side_chat_start => {
+            lines.next()?.starts_with("Do not continue, execute, or complete ")
+                && (text.ends_with("avoid disrupting the main thread.")
+                    || text.ends_with("Sending a message requires explicit user authorization in this side conversation."))
+        }
+        _ => false,
+    };
+    injected.then_some(Context {
+        kind: "side_chat_boundary",
+        label: "side chat 边界说明",
+        summary: Some("共同历史到此结束"),
+        text: raw,
+    })
+}
 
 fn page_context(text: &str) -> Option<Context<'_>> {
     let tag = "external_codex_apps_open_page";
@@ -39,22 +93,36 @@ fn page_context(text: &str) -> Option<Context<'_>> {
     })
 }
 
-fn user_parts(mut text: &str) -> (Vec<Context<'_>>, &str) {
-    text = text.trim();
-    if let Some(page) = page_context(text) {
-        return (vec![page], "");
+fn project_instructions(text: &str) -> Context<'_> {
+    Context { kind: "instructions", label: "项目指令", summary: Some("AGENTS.md"), text }
+}
+
+/// 旧版记录的标题可带目录，也可只有文件名；只有完整的保留信封才参与拆分。
+fn legacy_agents_md(text: &str) -> Option<(Context<'_>, &str)> {
+    let (location, body) = text.strip_prefix("# AGENTS.md instructions")?.split_once('\n')?;
+    let location = location.trim_end();
+    if !location.is_empty() && !location.strip_prefix(" for ").is_some_and(|path| !path.trim().is_empty()) {
+        return None;
     }
+    let (_, _, rest) = block(body.trim_start(), "INSTRUCTIONS")?;
+    Some((project_instructions(&text[..text.len() - rest.len()]), rest.trim_start()))
+}
+
+fn user_parts(mut text: &str, allow_project_envelope: bool) -> (Vec<Context<'_>>, &str) {
+    text = text.trim();
     let mut contexts = Vec::new();
     loop {
-        let original = text;
-        let (prefix, candidate) = if text.starts_with("# AGENTS.md instructions for") {
-            match text.split_once('\n') {
-                Some((heading, rest)) => (heading.len() + 1, rest.trim_start()),
-                None => break,
+        if let Some(page) = page_context(text) {
+            contexts.push(page);
+            return (contexts, "");
+        }
+        if allow_project_envelope {
+            if let Some((project, rest)) = legacy_agents_md(text) {
+                contexts.push(project);
+                text = rest;
+                continue;
             }
-        } else {
-            (0, text)
-        };
+        }
         let mut found = None;
         for (tag, kind, label) in [
             ("environment_context", "environment", "运行环境"),
@@ -69,17 +137,16 @@ fn user_parts(mut text: &str) -> (Vec<Context<'_>>, &str) {
             ("user_action", "runtime", "用户操作记录"),
             ("in-app-browser-context", "page", "浏览器上下文"),
         ] {
-            if prefix > 0 && tag != "INSTRUCTIONS" {
+            if !allow_project_envelope && tag == "INSTRUCTIONS" {
                 continue;
             }
-            if let Some((_, _, rest)) = block(candidate, tag) {
-                let end = original.len() - rest.len();
+            if let Some((raw, _, rest)) = block(text, tag) {
                 found = Some((
                     Context {
                         kind,
                         label,
                         summary: None,
-                        text: &original[..end],
+                        text: raw,
                     },
                     rest.trim_start(),
                 ));
@@ -93,7 +160,7 @@ fn user_parts(mut text: &str) -> (Vec<Context<'_>>, &str) {
     (contexts, text.trim())
 }
 
-fn convert_message(
+fn push_text(
     role: &str,
     text: &str,
     ts: Option<&str>,
@@ -104,7 +171,7 @@ fn convert_message(
     if text.is_empty() {
         return;
     }
-    let (contexts, conversation) = match role {
+    match role {
         "developer" | "system" => {
             let label = if role == "system" {
                 "系统指令"
@@ -117,55 +184,107 @@ fn convert_message(
             } else {
                 "开发者指令"
             };
-            (
-                vec![Context {
-                    kind: "instructions",
-                    label,
-                    summary: None,
-                    text,
-                }],
-                "",
-            )
+            out.push(Context { kind: "instructions", label, summary: None, text }.into_event(role, ts, cwd));
         }
-        "user" => user_parts(text),
-        "assistant" => (Vec::new(), text),
-        _ => return,
-    };
-    for context in contexts {
-        out.push(json!({"type":"context", "timestamp":ts, "cwd":cwd,
-            "context":{"kind":context.kind,"label":context.label,"summary":context.summary},
-            "message":{"role":role,"content":context.text}}));
-    }
-    if !conversation.is_empty() {
-        out.push(json!({"type":role,"timestamp":ts,"cwd":cwd,
-            "message":{"role":role,"content":conversation}}));
+        "user" | "assistant" => out.push(json!({"type":role,"timestamp":ts,"cwd":cwd,
+            "message":{"role":role,"content":text}})),
+        _ => {}
     }
 }
 
-pub(super) fn convert_message_content(
-    role: &str,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextSource {
+    AgentsMd,
+    User,
+    Other,
+}
+
+fn text_source(metadata: &Value, index: usize) -> TextSource {
+    let origin = metadata["content_item_metadata"][index]
+        .pointer("/provenance/type")
+        .and_then(Value::as_str);
+    let kind = metadata["content_item_kinds"][index].as_str();
+    match (origin, kind) {
+        (Some("user"), _) | (_, Some("user.text")) => TextSource::User,
+        (Some("agents_md"), _) | (_, Some("agents_md.instructions")) => TextSource::AgentsMd,
+        _ => TextSource::Other,
+    }
+}
+
+fn extract_user_text(
     items: &[Value],
+    metadata: &Value,
     ts: Option<&str>,
     cwd: Option<&str>,
     out: &mut Vec<Value>,
-) {
+) -> String {
     let mut image_markup = Vec::new();
-    if role == "user" {
-        for (index, parts) in items.windows(3).enumerate() {
-            let opening = parts[0]["text"].as_str().unwrap_or_default().trim();
-            if opening.strip_prefix("<image").is_some_and(|tag| {
-                tag.starts_with([' ', '>']) && tag.ends_with('>') && !tag[..tag.len() - 1].contains('>')
-            }) && matches!(parts[1]["type"].as_str(), Some("image" | "input_image"))
-                && parts[2]["text"].as_str().is_some_and(|s| s.trim() == "</image>")
-            {
-                image_markup.extend([index, index + 2]);
-            }
+    for (index, parts) in items.windows(3).enumerate() {
+        let opening = parts[0]["text"].as_str().unwrap_or_default().trim();
+        if opening.strip_prefix("<image").is_some_and(|tag| {
+            tag.starts_with([' ', '>']) && tag.ends_with('>') && !tag[..tag.len() - 1].contains('>')
+        }) && matches!(parts[1]["type"].as_str(), Some("image" | "input_image"))
+            && parts[2]["text"].as_str().is_some_and(|s| s.trim() == "</image>")
+        {
+            image_markup.extend([index, index + 2]);
         }
     }
-    let text = super::response::text_of_content(items.iter().enumerate()
-        .filter_map(|(index, part)| (!image_markup.contains(&index)).then_some(part)));
+    // 来源数组与原始 content 按下标对应。先区分来源，避免把同条消息里的真实提问并入指令。
+    let parts: Vec<_> = items.iter().enumerate()
+        .filter(|(i, part)| !image_markup.contains(i) && item_text(part).is_some())
+        .map(|(i, part)| (text_source(metadata, i), part))
+        .collect();
+    let mut conversation = String::new();
+    for group in parts.chunk_by(|a, b| a.0 == b.0) {
+        let source = group[0].0;
+        let content = group.iter().map(|(_, item)| *item);
+        if source == TextSource::AgentsMd {
+            for raw in content.filter_map(item_text).filter(|text| !text.trim().is_empty()) {
+                out.push(project_instructions(raw).into_event("user", ts, cwd));
+            }
+            continue;
+        }
+        let joined;
+        let text = match group {
+            [(_, item)] => item_text(item).unwrap_or(""),
+            _ => {
+                joined = text_of_content(content);
+                &joined
+            }
+        };
+        let (contexts, request) = user_parts(text, source != TextSource::User);
+        out.extend(contexts.into_iter().map(|c| c.into_event("user", ts, cwd)));
+        if !request.is_empty() {
+            if !conversation.is_empty() {
+                conversation.push('\n');
+            }
+            conversation.push_str(request);
+        }
+    }
+    conversation
+}
+
+pub(super) fn convert_message_content(
+    payload: &Value,
+    ts: Option<&str>,
+    cwd: Option<&str>,
+    at_side_chat_start: bool,
+    out: &mut Vec<Value>,
+) {
+    let Some(role) = payload["role"].as_str() else { return };
+    let Some(items) = payload["content"].as_array() else { return };
     let start = out.len();
-    convert_message(role, &text, ts, cwd, out);
+    let text = if role == "user" {
+        let metadata = &payload["internal_chat_message_metadata_passthrough"];
+        if let Some(boundary) = side_chat_boundary(items, metadata, at_side_chat_start) {
+            out.push(boundary.into_event(role, ts, cwd));
+            return;
+        }
+        extract_user_text(items, metadata, ts, cwd, out)
+    } else {
+        text_of_content(items)
+    };
+    push_text(role, &text, ts, cwd, out);
     if !matches!(role, "user" | "assistant") {
         return;
     }
@@ -223,34 +342,40 @@ mod tests {
             "<environment_context>unclosed",
             "<environment_context_example>keep</environment_context_example>",
             "You are Codex. 请帮我解释这句提示词。",
+            "帮我修改 AGENTS.md 的提交规范",
+            "# AGENTS.md instructions\nCan you explain this heading?",
+            "# AGENTS.md instructions format\n<INSTRUCTIONS>example</INSTRUCTIONS>",
+            "# AGENTS.md instructions\n<INSTRUCTIONS>no closing tag",
+            "```md\n# AGENTS.md instructions\n<INSTRUCTIONS>example</INSTRUCTIONS>\n```",
         ] {
-            let mut events = Vec::new();
-            convert_message("user", text, None, None, &mut events);
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0]["type"], "user");
-            assert_eq!(events[0]["message"]["content"], text);
+            let (contexts, request) = user_parts(text, true);
+            assert!(contexts.is_empty());
+            assert_eq!(request, text);
         }
     }
 
     #[test]
     fn environment_prefix_keeps_the_request_and_original_context() {
         let text = "<environment_context>cwd</environment_context>\n<skill name=\"sample\">guide</skill>\n真正的问题";
-        let (contexts, remaining) = user_parts(text);
+        let (contexts, remaining) = user_parts(text, true);
         assert_eq!(remaining, "真正的问题");
         assert_eq!(contexts.len(), 2);
         assert_eq!(
             contexts[0].text,
             "<environment_context>cwd</environment_context>"
         );
+        for heading in ["# AGENTS.md instructions", "# AGENTS.md instructions for /tmp/my project"] {
+            let project = format!("{heading}\r\n\r\n<INSTRUCTIONS>rules</INSTRUCTIONS>");
+            let mixed = format!("{project}\r\n<environment_context>cwd</environment_context>\nquestion");
+            let (contexts, request) = user_parts(&mixed, true);
+            assert_eq!(request, "question");
+            assert_eq!(contexts.len(), 2);
+            assert_eq!(contexts[0].text, project);
+            assert_eq!(contexts[0].label, "项目指令");
+            assert_eq!(contexts[1].label, "运行环境");
+        }
         assert_eq!(
-            user_parts(
-                "# AGENTS.md instructions for /tmp\n\n<INSTRUCTIONS>rules</INSTRUCTIONS>\nquestion"
-            )
-            .1,
-            "question"
-        );
-        assert_eq!(
-            user_parts("<environment_context>only environment</environment_context>").1,
+            user_parts("<environment_context>only environment</environment_context>", true).1,
             ""
         );
     }

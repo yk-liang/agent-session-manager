@@ -93,7 +93,7 @@ fn read_block(key: &str, block: usize) -> Result<Value, String> {
         tools::blocks(&record["payload"]["item"], false)
     } else {
         let mut events = Vec::new();
-        response::convert(&record["payload"], None, None, &mut events);
+        response::convert(&record["payload"], None, None, false, &mut events);
         events.iter().filter_map(|e| e.pointer("/message/content/0")).cloned().collect()
     };
     blocks.into_iter().nth(block).ok_or("工具内容不可用".into())

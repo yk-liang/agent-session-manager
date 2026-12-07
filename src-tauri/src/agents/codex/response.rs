@@ -1,18 +1,20 @@
 use super::{context, tool_output, tools};
 use serde_json::{json, Value};
 
+pub(super) fn item_text(item: &Value) -> Option<&str> {
+    match item["type"].as_str()? {
+        "input_text" | "output_text" | "text" | "summary_text" | "reasoning_text" => item["text"].as_str(),
+        _ => None,
+    }
+}
+
 pub(super) fn text_of_content<'a>(items: impl IntoIterator<Item = &'a Value>) -> String {
     let mut text = String::new();
-    for item in items {
-        let t = item.get("type").and_then(Value::as_str).unwrap_or("");
-        if matches!(t, "input_text" | "output_text" | "text" | "summary_text" | "reasoning_text") {
-            if let Some(s) = item.get("text").and_then(Value::as_str) {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(s);
-            }
+    for part in items.into_iter().filter_map(item_text) {
+        if !text.is_empty() {
+            text.push('\n');
         }
+        text.push_str(part);
     }
     text
 }
@@ -46,16 +48,12 @@ pub(super) fn convert(
     payload: &Value,
     ts: Option<&str>,
     cwd: Option<&str>,
+    at_side_chat_start: bool,
     out: &mut Vec<Value>,
 ) {
     let kind = payload.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
-        "message" => {
-            let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
-            let items = payload.get("content").and_then(Value::as_array);
-            let Some(items) = items else { return };
-            context::convert_message_content(role, items, ts, cwd, out);
-        }
+        "message" => context::convert_message_content(payload, ts, cwd, at_side_chat_start, out),
         "reasoning" => {
             let thinking = ["summary", "content"].into_iter()
                 .filter_map(|key| payload[key].as_array())

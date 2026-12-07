@@ -95,11 +95,22 @@ try {
   assert.equal(await page.locator('.collapsible.context').count(), 0);
   assert.equal(await page.locator('.toc-item').count(), 2);
   assert.equal(await page.locator('.detail-body').getByText(/runtime-only-needle/).count(), 0);
+  assert.equal(await page.locator('.detail-body').getByText(/project-only-needle/).count(), 0);
   assert.ok((await page.locator('.detail-body').textContent()).includes('Second actual request: explain <external_codex_apps_open_page>'));
   await page.screenshot({ path: path.join(artifactDir, `codex-context-hidden-${engine}.png`) });
   console.log(`PASS: runtime instructions and Page state are hidden by default; real prompts and two-entry TOC remain (${engine})`);
 
   await context.check();
+  const projectRules = page.locator('.collapsible.context').filter({
+    has: page.getByRole('button', { name: '项目指令 AGENTS.md', exact: true }),
+  });
+  const toggleProject = projectRules.getByRole('button');
+  assert.equal(await toggleProject.getAttribute('aria-expanded'), 'false');
+  await toggleProject.click();
+  assert.match(await projectRules.locator('.code').textContent(), /^# AGENTS\.md instructions[\s\S]*project-only-needle/);
+  assert.equal(await page.locator('.msg.user').filter({ hasText: 'project-only-needle' }).count(), 0);
+  assert.equal(await page.locator('.toc-title .status-tag').textContent(), '2 条提问');
+  await toggleProject.click();
   const developer = page.getByRole('button', { name: '开发者指令', exact: true });
   await developer.waitFor();
   assert.equal(await developer.getAttribute('aria-expanded'), 'false');
@@ -140,7 +151,7 @@ try {
   await page.getByText('勾选「上下文」查看运行记录。', { exact: true }).waitFor();
   assert.equal(await page.locator('.toc-item').count(), 0);
   await context.check();
-  await page.waitForFunction(() => document.querySelectorAll('.collapsible.context').length === 2);
+  await page.waitForFunction(() => document.querySelectorAll('.collapsible.context').length === 3);
   await page.setViewportSize({ width: 960, height: 760 });
   assert.ok(await page.locator('.detail-header').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
 

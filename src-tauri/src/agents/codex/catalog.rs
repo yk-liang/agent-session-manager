@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const SUMMARY_CACHE_KIND: &str = "codex-history-v7";
+// v7 会将部分 AGENTS.md 和侧聊边界计作提问。新版从源日志重建标题和计数。
+const SUMMARY_CACHE_KIND: &str = "codex-history-v8";
 
 pub(super) struct Scan {
     root: PathBuf,

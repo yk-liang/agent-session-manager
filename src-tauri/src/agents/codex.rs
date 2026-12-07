@@ -575,7 +575,11 @@ fn read_rollout(
                         let role = if call { "assistant" } else { "user" };
                         new_events.push(json!({"type":role,"timestamp":ts,"message":{"role":role,"content":[block]}}));
                     } else {
-                        response::convert(p, ts, parsed.cwd.as_deref(), &mut new_events);
+                        let at_side_chat_start = parsed.attached_thread
+                            && !parsed.has_activity
+                            && parsed.real_user_count == 0
+                            && (!parsed.paginated || history::is_root_page(path, &parsed.session_id));
+                        response::convert(p, ts, parsed.cwd.as_deref(), at_side_chat_start, &mut new_events);
                     }
                     if let Some(id) = p.get("id").and_then(Value::as_str) {
                         let position = envelope
