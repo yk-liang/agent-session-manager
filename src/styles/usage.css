@@ -143,12 +143,17 @@
 
 /* 统计分析概览卡片 */
 
+/* 按卡片区自身宽度排成 4/2/1 列。WebKit 18.4 之前尺寸容器会成为 fixed 浮层的定位容器，因此只用在不含浮层的卡片区。 */
 .usage-cards {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
   margin-bottom: 20px;
 }
+
+@container (max-width: 1120px) { .usage-cards > * { grid-column: span 2; } }
+@container (max-width: 660px) { .usage-cards > * { grid-column: span 4; } }
 
 .usage-stat {
   padding: 16px 18px;
@@ -618,7 +623,7 @@
 .request-detail {
   display: grid;
   gap: 5px;
-  max-width: min(1000px, calc(100vw - 104px));
+  max-width: min(1000px, calc(100vw - var(--sidebar-width) - 104px));
   margin: 0;
   padding: 12px 16px 14px 36px;
 }
@@ -757,6 +762,7 @@
 
 .prices-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
@@ -768,6 +774,7 @@
 
 .prices-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   min-width: 0;
@@ -993,25 +1000,15 @@
 
 .price-rates-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
-@media (max-width: 1180px) {
-  .usage-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
 @media (max-width: 1050px) {
   .usage-page { padding: 16px 20px 22px; }
   .usage-toolbar { margin-bottom: 14px; }
 }
 
-@media (max-width: 860px) {
-  .prices-heading, .prices-toolbar { flex-wrap: wrap; }
-  .prices-toolbar { margin-inline-start: 0; justify-content: flex-start; }
-}
-
 @media (max-width: 700px) {
   .usage-page { padding-inline: 12px; }
   .usage-section { padding-inline: 12px; }
-  .usage-cards { grid-template-columns: 1fr; }
-  .request-detail { max-width: calc(100vw - 60px); }
+  .request-detail { max-width: calc(100vw - var(--sidebar-width) - 60px); }
 }
 
 @media (prefers-reduced-motion: reduce) {

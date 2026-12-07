@@ -165,7 +165,6 @@ try {
   await page.clock.fastForward(6000);
   await page.locator('.session-list[aria-busy="true"]').waitFor();
   await page.clock.runFor(400);
-  assert.equal(await page.locator('.topbar .usage-spin').count(), 0);
   assert.equal(await page.locator('.session-card').count(), 2, 'background updates preserve existing sessions');
   await page.evaluate(() => { const s = window.__FEEDBACK__; s.rows[0].title = 'refreshed session'; s.holdCatalog = false; s.releaseCatalog(); });
   await page.locator('.session-card', { hasText: 'refreshed session' }).waitFor();

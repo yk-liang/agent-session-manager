@@ -45,7 +45,7 @@ export default function UsagePanel({
   const [{ tab: subTab, period, priceStatus }, setUsage] = useUiPreference("usage");
   const [pricesVisited, setPricesVisited] = useState(() => subTab === "prices");
   const changePriceStatus = useCallback((priceStatus: PriceStatusFilter) => setUsage(current => ({ ...current, priceStatus })), [setUsage]);
-  const pageRef = useRef<HTMLElement>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
   const tabScroll = useRef<Partial<Record<UsageTab, number>>>({});
   useLayoutEffect(() => {
     if (pageRef.current) pageRef.current.scrollTop = tabScroll.current[subTab] ?? 0;
@@ -105,7 +105,7 @@ export default function UsagePanel({
   const revision = `${syncRevision}:${Math.max(pricingRevision, summary?.pricingRevision ?? 0)}`;
 
   return (
-    <main ref={pageRef} className={`usage-page${subTab === "events" ? " fill" : ""}`}>
+    <div ref={pageRef} className={`usage-page${subTab === "events" ? " fill" : ""}`}>
       <div className="usage-content">
         <div className="usage-toolbar">
           <Segmented label="用量视图" tabs options={subTabs} value={subTab} onChange={switchTab} />
@@ -178,6 +178,6 @@ export default function UsagePanel({
           />
         )}
       </div>
-    </main>
+    </div>
   );
 }

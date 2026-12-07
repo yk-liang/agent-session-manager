@@ -54,7 +54,7 @@ try {
   assert.deepEqual(await deletions(), []);
 
   await card("桌面会话").locator(".session-card-open").click();
-  await page.locator(".detail-pane").getByText("桌面会话", { exact: true }).waitFor();
+  await page.locator(".content-pane").getByText("桌面会话", { exact: true }).waitFor();
   assert.equal(await deleteDetail.count(), 0);
   await batch.click();
   assert.equal(await card("桌面会话").getByRole("checkbox").isDisabled(), true);
@@ -74,7 +74,7 @@ try {
 
   await page.goto(new URL("?no-agy", baseURL).href);
   await card("CLI 会话甲").locator(".session-card-open").click();
-  await page.locator(".detail-pane").getByText("CLI 会话甲", { exact: true }).waitFor();
+  await page.locator(".content-pane").getByText("CLI 会话甲", { exact: true }).waitFor();
   assert.equal(await deleteDetail.count(), 0);
   assert.equal(await batch.count(), 0);
   assert.deepEqual(errors, []);

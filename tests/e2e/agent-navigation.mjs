@@ -52,7 +52,7 @@ try {
   await tab('配置');
   await page.getByText('claude-demo', { exact: true }).waitFor();
   assert.equal(await switcher.getAttribute("value"), 'claude');
-  assert.equal(await page.locator('.sidebar').count(), 0);
+  assert.equal(await page.locator('.sidebar-projects').count(), 0);
 
   await page.getByRole('button', { name: '编辑', exact: true }).click();
   await page.locator('textarea').fill('{"model":"unsaved"}');
@@ -88,7 +88,6 @@ try {
   await tab('配置');
   await page.getByText('codex-demo', { exact: true }).waitFor();
   assert.equal(await switcher.getAttribute("value"), 'codex');
-  assert.equal(await page.locator('.sidebar,.pane-divider').count(), 0);
 
   for (const width of [960, 1280, 1600]) {
     await page.setViewportSize({ width, height: 900 });
@@ -99,10 +98,9 @@ try {
       if (position) assert.deepEqual(box, position, `switcher moved in ${name} at ${width}`);
       position = box;
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-      const layout = await page.locator('.topbar').evaluate(el => [...el.children].map(child => {
-        const box = child.getBoundingClientRect(); return { left: box.left, right: box.right };
-      }));
-      assert.ok(layout.every((box, index) => box.right <= width && (!index || box.left >= layout[index - 1].right)), `toolbar overlaps at ${width}`);
+      const overflow = await page.locator('.sidebar').evaluate(el => [...el.querySelectorAll('.agent-switcher, .sidebar-item')]
+        .some(child => child.getBoundingClientRect().right > el.getBoundingClientRect().right));
+      assert.equal(overflow, false, `sidebar controls overflow at ${width}`);
     }
   }
 
@@ -127,7 +125,16 @@ try {
       assert.equal(await switcher.getAttribute('aria-expanded'), 'false');
     }
   }
-  console.log(`PASS: reopening Codex and OpenCode shows the complete menu below its trigger at 960x600 and 1280x800 (${engine})`);
+  await page.locator('.sidebar').hover();
+  await page.getByRole('button', { name: '收起侧栏', exact: true }).click();
+  await switcher.click();
+  const railTrigger = await switcher.boundingBox(), railMenu = await menu.boundingBox();
+  assert.ok(railMenu.x >= railTrigger.x + railTrigger.width && railMenu.y < railTrigger.y + railTrigger.height, 'the collapsed rail opens the menu to its right');
+  assert.equal(await menu.getByRole('option').count(), 5);
+  await page.keyboard.press('Escape');
+  await page.locator('.sidebar').hover();
+  await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
+  console.log(`PASS: reopening Codex and OpenCode shows the complete menu below its trigger at 960x600 and 1280x800; the collapsed rail opens it to the right (${engine})`);
 
   await chooseAgent(page, 'codex');
   await switcher.press('ArrowDown');
@@ -164,7 +171,7 @@ try {
   assert.equal(await switcher.getAttribute('value'), 'codex');
   await switcher.click();
   await switcher.press('End');
-  await page.locator('.topbar').click({ position: { x: 2, y: 2 } });
+  await page.locator('.sidebar-body').click();
   assert.equal(await menu.count(), 0);
   assert.equal(await switcher.getAttribute('value'), 'codex');
   await switcher.click();
@@ -190,6 +197,7 @@ try {
   await tab('用量');
   await switcher.click();
   assert.deepEqual(await menu.locator('.dropdown-option-label').allTextContents(), ['全部 Agent']);
+  await page.keyboard.press('Escape');
   await tab('会话');
   assert.equal(await switcher.getAttribute("value"), '');
   assert.deepEqual(errors, []);

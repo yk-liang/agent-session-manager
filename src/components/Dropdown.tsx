@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, ChevronsUpDown } from "lucide-react";
 import UiIcon from "./UiIcon";
 import SearchField from "./SearchField";
 import useDismiss from "./useDismiss";
@@ -25,14 +25,22 @@ interface Props {
   fill?: boolean;
   className?: string;
   compact?: boolean;
+  /** title：无边框的标题行，随容器截断；icon：只显示选中项图标，选单向右弹出。 */
+  variant?: "field" | "title" | "icon";
 }
 
-function positionMenu(button: HTMLButtonElement, menu: HTMLDivElement) {
+function positionMenu(button: HTMLButtonElement, menu: HTMLDivElement, beside: boolean) {
   const anchor = button.getBoundingClientRect();
   const gap = 4, margin = 8;
+  menu.style.setProperty("--dropdown-anchor-width", `${anchor.width}px`);
+  if (beside) {
+    menu.style.setProperty("--dropdown-available-height", `${window.innerHeight - margin * 2}px`);
+    menu.style.left = `${anchor.right + margin}px`;
+    menu.style.top = `${Math.max(margin, Math.min(anchor.top, window.innerHeight - margin - menu.offsetHeight))}px`;
+    return;
+  }
   const below = window.innerHeight - anchor.bottom - gap - margin;
   const above = anchor.top - gap - margin;
-  menu.style.setProperty("--dropdown-anchor-width", `${anchor.width}px`);
   menu.style.removeProperty("--dropdown-available-height");
   const opensBelow = menu.offsetHeight <= below || below >= above;
   menu.style.setProperty("--dropdown-available-height", `${Math.max(0, opensBelow ? below : above)}px`);
@@ -44,7 +52,7 @@ function positionMenu(button: HTMLButtonElement, menu: HTMLDivElement) {
 }
 
 export default function Dropdown({ label, options, value, onChange, onOpen, countUnit, disabled = false,
-  placeholder, searchLabel, fill = false, className, compact = false }: Props) {
+  placeholder, searchLabel, fill = false, className, compact = false, variant = "field" }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -72,7 +80,7 @@ export default function Dropdown({ label, options, value, onChange, onOpen, coun
   useLayoutEffect(() => {
     const button = trigger.current, popup = menu.current;
     if (!button || !popup) return;
-    const position = () => positionMenu(button, popup);
+    const position = () => positionMenu(button, popup, variant === "icon");
     const onScroll = ({ target }: Event) => {
       if (target instanceof HTMLElement) {
         if (!target.contains(button)) return;
@@ -95,7 +103,7 @@ export default function Dropdown({ label, options, value, onChange, onOpen, coun
       document.removeEventListener("scroll", onScroll, true);
       observer.disconnect();
     };
-  }, [open]);
+  }, [open, variant]);
   useLayoutEffect(() => {
     if (open && searchLabel) search.current?.focus({ preventScroll: true });
   }, [open, searchLabel]);
@@ -166,18 +174,21 @@ export default function Dropdown({ label, options, value, onChange, onOpen, coun
     }
   };
 
-  return <div className={className ? `dropdown ${className}` : "dropdown"} ref={root}>
+  return <div className={className ? `dropdown ${className}` : "dropdown"} data-variant={variant} ref={root}>
     <button ref={trigger} type="button" className={compact ? "dropdown-trigger btn-sm" : "dropdown-trigger"} role="combobox" aria-label={label}
       value={value ?? ""} disabled={unavailable} aria-haspopup="listbox" aria-expanded={open}
       aria-controls={open ? listId : undefined} aria-activedescendant={searchLabel ? undefined : activeDescendant}
+      title={variant === "icon" ? selected?.name ?? placeholder : undefined}
       onKeyDown={onKeyDown} onMouseDown={event => { if (open) event.preventDefault(); }}
       onClick={() => { if (open) close(); else show(); }}>
-      {selected?.icon}
-      <span className="dropdown-value">
-        <span title={selected?.name}>{selected?.name ?? placeholder}</span>
-        {!fill && options.map(option => <span key={option.id} className="dropdown-sizer" aria-hidden="true">{option.name}</span>)}
-      </span>
-      <UiIcon icon={ChevronDown} className="dropdown-chevron" />
+      {selected?.icon ?? (variant === "icon" && <UiIcon icon={ChevronsUpDown} />)}
+      {variant !== "icon" && <>
+        <span className="dropdown-value">
+          <span title={selected?.name}>{selected?.name ?? placeholder}</span>
+          {variant === "field" && !fill && options.map(option => <span key={option.id} className="dropdown-sizer" aria-hidden="true">{option.name}</span>)}
+        </span>
+        <UiIcon icon={variant === "title" ? ChevronsUpDown : ChevronDown} className="dropdown-chevron" />
+      </>}
     </button>
     {open && <div ref={menu} className="dropdown-menu">
       {searchLabel && <SearchField ref={search} className="dropdown-search" role="combobox" tabIndex={-1}
