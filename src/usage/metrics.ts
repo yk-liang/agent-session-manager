@@ -22,6 +22,7 @@ const FLAG_KEYS = [
   "cacheReadRecorded",
   "cacheWriteRecorded",
   "reasoningRecorded",
+  "unreported",
 ] as const;
 
 export const emptyTokens = (): UsageTokens => ({
@@ -40,6 +41,7 @@ export const emptyTokens = (): UsageTokens => ({
   cacheReadRecorded: false,
   cacheWriteRecorded: false,
   reasoningRecorded: false,
+  unreported: false,
 });
 
 export function addTokens(target: UsageTokens, row: UsageTokens) {
@@ -169,7 +171,8 @@ export function dimensionTotals(rows: DimensionSummaryRow[] | undefined, agent: 
 
 export interface DistributionSlice extends GroupedUsage {
   othersCount?: number;
-  share: number;
+  /** 分项用量未知时为 null。 */
+  share: number | null;
   value: number;
 }
 
@@ -177,6 +180,10 @@ export function metricValue(row: ModelUsage, metric: TrendMetric): number {
   if (metric === "requests") return row.requestCount;
   if (metric === "cost") return row.costUsd ?? 0;
   return row.totalTokens;
+}
+
+export function metricDisplay(row: ModelUsage, metric: TrendMetric): Display {
+  return metric === "requests" ? requestDisplay(row) : metric === "cost" ? costDisplay(row) : tokenTotalDisplay(row);
 }
 
 export const OTHERS_KEY = "__others__";
@@ -192,7 +199,8 @@ export function distributionSlices(rows: GroupedUsage[], metric: TrendMetric, ma
   const total = items.reduce((sum, item) => sum + metricValue(item, metric), 0);
   return items.map(item => {
     const value = metricValue(item, metric);
-    return { ...item, value, share: total > 0 ? (value / total) * 100 : 0 };
+    const share = metricDisplay(item, metric).missing ? null : total > 0 ? (value / total) * 100 : 0;
+    return { ...item, value, share };
   });
 }
 
@@ -252,6 +260,17 @@ export function tokenDisplay(
     exactness: incomplete ? "lowerBound" : "exact",
     unit: "Token",
     missingTitle: "未记录此项用量",
+  });
+}
+
+/** 计量未回传 Token 且没有其他已记录的用量时，合计为未知而不是 0。 */
+export function tokenTotalDisplay(row: UsageTokens): Display {
+  const known = !row.unreported || row.inputRecorded || row.outputRecorded || row.totalTokens > 0;
+  return display(known ? row.totalTokens : null, {
+    compact: true,
+    exactness: row.inputIncomplete || row.outputIncomplete ? "lowerBound" : "exact",
+    unit: "Token",
+    missingTitle: "未记录 Token 用量",
   });
 }
 

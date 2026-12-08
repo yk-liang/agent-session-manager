@@ -437,6 +437,7 @@ pub(super) fn page_with_pricer(
                 serde_json::from_str(&row.map_err(|_| "无法读取请求记录")?)
                     .map_err(|_| "请求索引损坏，请重试同步")?;
             event.request.expand_project_path();
+            event.details.read_unreported(&event.agent, &event.tokens);
             match pricing_snapshot.price_event(&event) {
                 Ok(cost) => event.cost = Some(cost),
                 Err(issue) => event.pricing_issue = Some(issue),

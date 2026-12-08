@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen } from "lucide-react";
-import UiIcon from "./components/UiIcon";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import Sidebar from "./components/Sidebar";
+import Sidebar, { type Page } from "./components/Sidebar";
+import ProjectList from "./components/ProjectList";
 import AgentSwitcher from "./components/AgentSwitcher";
 import SessionList from "./components/SessionList";
 import SessionDetailView from "./components/SessionDetail";
@@ -39,8 +38,6 @@ const sameSearchTarget = (a: ConversationSearchTarget | null, b: ConversationSea
   a === b || !!a && !!b && a.query === b.query && a.eventIndex === b.eventIndex
     && a.eventId === b.eventId && a.snippet === b.snippet && a.role === b.role;
 
-type Tab = "sessions" | "config" | "usage";
-
 type SessionOperation =
   | { kind: "confirmDelete"; request: SessionDeletion }
   | { kind: "previewEmpty"; agent: AgentInfo; project: string | null; scopeLabel: string }
@@ -50,12 +47,12 @@ type SessionOperation =
 type DeletionRequest = SessionDeletion | { mode: "empty"; agent: AgentInfo; sessions: EmptySessionCandidate[] };
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("sessions");
+  const [page, setPage] = useState<Page>("sessions");
   const [detectedAgents, setAgents] = useState<AgentInfo[] | null>(null);
   const agents = detectedAgents ?? NO_AGENTS;
   const [preferredAgents, setPreferredAgents] = useUiPreference("agents");
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useUiPreference("sidebarCollapsed");
   const [search, setSearch] = useState("");
   const [loadedSession, setLoadedSession] = useState<{ detail: SessionDetail; reading: SessionReading } | null>(null);
   const detail = loadedSession?.detail ?? null;
@@ -122,8 +119,8 @@ export default function App() {
 
   const protectConfig = (action: () => void, label: string) => {
     const activity = configActivityRef.current;
-    if (tab === "config" && activity.busy) { showToast("请等待配置操作完成。", true); return; }
-    if (tab === "config" && activity.dirty) { setConfigNavigation({ label, action }); return; }
+    if (page === "config" && activity.busy) { showToast("请等待配置操作完成。", true); return; }
+    if (page === "config" && activity.dirty) { setConfigNavigation({ label, action }); return; }
     action();
   };
 
@@ -143,11 +140,11 @@ export default function App() {
   const availableAgents = useMemo(() => agents.filter(agent => agent.installed), [agents]);
   const sessionOptions = useMemo(() => sessionAgents(availableAgents), [availableAgents]);
   const physicalAgent = availableAgents.find(agent => agent.id === preferredAgents.local) ?? availableAgents[0];
-  const currentAgent = tab === "sessions" && physicalAgent
+  const currentAgent = page === "sessions" && physicalAgent
     ? sessionOptions.find(agent => agent.id === sessionAgentId(physicalAgent.id)) : physicalAgent;
   const cnAgent = agents.find(agent => agent.id === QODER_CN);
   const detailAgent = detail?.meta.sourceId === QODER_CN ? cnAgent : currentAgent;
-  const directoryAgent = tab === "sessions" && detail ? detailAgent : physicalAgent;
+  const directoryAgent = page === "sessions" && detail ? detailAgent : physicalAgent;
   const selectedAgent = currentAgent?.id ?? null;
   const usageAgent = availableAgents.some(agent => agent.id === preferredAgents.usage) ? preferredAgents.usage : "all";
   const supportsArchivedSessions = currentAgent?.supportsArchivedSessions;
@@ -161,7 +158,7 @@ export default function App() {
   const { includeArchived } = catalogFilter;
   const onWatchError = useCallback(() => showToast("会话可能无法自动更新。切回应用可重试。", true), [showToast]);
   const { cache: catalogCache, catalog, loading, refreshing, error: catalogError, refresh: refreshCatalog } = useSessionCatalog(
-    currentAgent, catalogFilter, tab === "sessions", sessionActionsBusy || batchMode, onWatchError,
+    currentAgent, catalogFilter, page === "sessions", sessionActionsBusy || batchMode, onWatchError,
   );
   const sessionCounts = useSessionCounts(sessionOptions, filter, catalogCache, selectedAgent, catalogFilter);
   const [requestCounts, setRequestCounts] = useState<ReadonlyMap<string, number | null>>(() => new Map());
@@ -180,17 +177,17 @@ export default function App() {
     setSelectedProject(project);
   };
 
-  const changeTab = (next: Tab) => {
-    if (next === tab || sessionActionsBusy || mutationRunning.current) return;
+  const navigate = (next: Page) => {
+    if (next === page || sessionActionsBusy || mutationRunning.current) return;
     protectConfig(() => {
       clearBatchSelection();
       setBatchMode(false);
-      if (tab === "usage") setRequestCounts(new Map());
-      if (tab === "sessions" && next === "config" && selectedAgent === "qoder" && detailAgent && detail) {
+      if (page === "usage") setRequestCounts(new Map());
+      if (page === "sessions" && next === "config" && selectedAgent === "qoder" && detailAgent && detail) {
         setPreferredAgents(current => ({ ...current, local: detailAgent.id }));
       }
-      setTab(next);
-    }, "切换标签页");
+      setPage(next);
+    }, "切换页面");
   };
 
   const changeSearch = (next: string) => {
@@ -200,9 +197,9 @@ export default function App() {
   };
 
   const selectAgent = (id: string) => {
-    if (sessionActionsBusy || mutationRunning.current || id === (tab === "usage" ? usageAgent : selectedAgent)) return;
-    const source = availableAgents.find(agent => (tab === "sessions" ? sessionAgentId(agent.id) : agent.id) === id);
-    if (!source && !(tab === "usage" && id === "all")) return;
+    if (sessionActionsBusy || mutationRunning.current || id === (page === "usage" ? usageAgent : selectedAgent)) return;
+    const source = availableAgents.find(agent => (page === "sessions" ? sessionAgentId(agent.id) : agent.id) === id);
+    if (!source && !(page === "usage" && id === "all")) return;
     protectConfig(() => {
       if (source && id !== selectedAgent) {
         selectSessionScope(null);
@@ -221,14 +218,14 @@ export default function App() {
   const { groups: sidebarGroups, byGroup, hints: groupHints, projectlessKeys: hiddenPathKeys, tree, mixedQoder } = catalogGroups(catalog);
   const scopedSessions = selectedProject === null ? catalog.sessions : byGroup.get(selectedProject) ?? NO_SESSIONS;
   useEffect(() => {
-    if (tab !== "sessions" || loading || sessionActionsBusy || selectedProject === null || sidebarGroups.some((group) => group.dirName === selectedProject)) return;
+    if (page !== "sessions" || loading || sessionActionsBusy || selectedProject === null || sidebarGroups.some((group) => group.dirName === selectedProject)) return;
     closeSessionDetail();
     setSelectedProject(null);
     setBatchMode(false);
     setCheckedSessionKeys(new Set());
-  }, [sidebarGroups, selectedProject, loading, sessionActionsBusy, tab, closeSessionDetail]);
+  }, [sidebarGroups, selectedProject, loading, sessionActionsBusy, page, closeSessionDetail]);
   const query = search.trim();
-  const contentSearch = useConversationSearch(selectedAgent, query, scopedSessions, tab === "sessions" && !loading);
+  const contentSearch = useConversationSearch(selectedAgent, query, scopedSessions, page === "sessions" && !loading);
 
   const filtered = useMemo(() => {
     const q = query.toLowerCase();
@@ -255,10 +252,10 @@ export default function App() {
   }, [batchMode, batchBusy, deletableKeys, checkedSessionKeys]);
 
   const selectedDetail = useMemo(() => {
-    if (tab !== "sessions" || !detail || !selectedAgent) return detail;
+    if (page !== "sessions" || !detail || !selectedAgent) return detail;
     const meta = catalogCache.withCurrentMetadata(selectedAgent, catalogFilter, detail.meta);
     return meta === detail.meta ? detail : { ...detail, meta };
-  }, [catalog, catalogCache, catalogFilter, detail, selectedAgent, tab]);
+  }, [catalog, catalogCache, catalogFilter, detail, selectedAgent, page]);
 
   const selectedSessionKey = detail ? sessionKey(detail.meta) : readRequest ? sessionKey(readRequest.session) : null;
   const hidingSessionKey = !query && selectedSessionKey && scopeKeys.has(selectedSessionKey)
@@ -325,12 +322,12 @@ export default function App() {
     { refreshStamp, matchSearch = true }: { refreshStamp?: string; matchSearch?: boolean } = {}) => {
     const generation = ++detailRequestGeneration.current;
     const key = sessionKey(s);
-    const keep = tab === "sessions" && agentId === selectedAgent && !!detail && sessionKey(detail.meta) === key;
+    const keep = page === "sessions" && agentId === selectedAgent && !!detail && sessionKey(detail.meta) === key;
     const refresh = refreshStamp !== undefined;
-    const hit = refresh || !matchSearch || tab !== "sessions" ? undefined : contentSearch.hits.get(key);
+    const hit = refresh || !matchSearch || page !== "sessions" ? undefined : contentSearch.hits.get(key);
     const target = hit ? { ...hit, query } : null;
     if (!refresh) {
-      const row = agentId === selectedAgent && tab === "sessions" ? tree.byKey.get(key) : s;
+      const row = agentId === selectedAgent && page === "sessions" ? tree.byKey.get(key) : s;
       detailContentVersion.current = { key, stamp: row && !row.statsPending ? sessionContentStamp(row) : null };
       if (!keep) setLoadedSession(null);
       setReadRequest(current => ({
@@ -346,7 +343,7 @@ export default function App() {
         detailContentVersion.current = { key, stamp: refreshStamp };
       } else {
         setReadRequest(null);
-        if (tab === "usage" && s.statsPending && isEmptySession(d.meta)) {
+        if (page === "usage" && s.statsPending && isEmptySession(d.meta)) {
           setRequestReveal(current => ({ ...current, includeEmpty: true }));
         }
         // 保持定位对象稳定，避免刷新时跳回命中处。
@@ -376,7 +373,7 @@ export default function App() {
 
   const openRequestSession = async (event: RequestEvent, signal: AbortSignal) => {
     const agent = availableAgents.find(agent => agent.id === event.agent);
-    if (!agent || tab !== "usage" || sessionActionsBusy || mutationRunning.current) return;
+    if (!agent || page !== "usage" || sessionActionsBusy || mutationRunning.current) return;
 
     try {
       const scope = catalogFilterFor({ includeEmpty: true, includeArchived: true }, agent.supportsArchivedSessions);
@@ -394,7 +391,7 @@ export default function App() {
       if (agent.id !== selectedAgent) setExpandedSessions(new Set());
       if (session.subagent) setRevealKey(sessionKey(session));
       setPreferredAgents(current => ({ ...current, local: agent.id }));
-      changeTab("sessions");
+      navigate("sessions");
       void loadSession(view, session);
     } catch (error) {
       if (!signal.aborted) showToast(`无法查找关联会话：${String(error)}`, true);
@@ -403,7 +400,7 @@ export default function App() {
 
   // 确认会话文件有变化后再刷新，避免与目录统计同时读取大日志。
   useEffect(() => {
-    if (tab !== "sessions" || !detail || !selectedAgent || readRequest || sessionActionsBusy) return;
+    if (page !== "sessions" || !detail || !selectedAgent || readRequest || sessionActionsBusy) return;
     const row = tree.byKey.get(sessionKey(detail.meta));
     if (!row || row.statsPending) return;
     const key = sessionKey(row);
@@ -416,7 +413,7 @@ export default function App() {
     if (known.stamp === stamp || known.refreshingStamp === stamp) return;
     detailContentVersion.current = { ...known, refreshingStamp: stamp };
     void loadSession(selectedAgent, row, { refreshStamp: stamp });
-  }, [tree, detail, readRequest, selectedAgent, sessionActionsBusy, tab]);
+  }, [tree, detail, readRequest, selectedAgent, sessionActionsBusy, page]);
 
   const toggleBatch = () => {
     if (sessionActionsBusy || batchBusy || mutationRunning.current) return;
@@ -544,126 +541,81 @@ export default function App() {
 
   return <TerminalActionsProvider blocked={sessionActionsBusy || configActivity.busy} toast={showToast}>
     <div className="app" inert={batchDeleteProgress !== null}>
-      <header className="topbar">
-        <AgentSwitcher agents={tab === "sessions" ? sessionOptions : availableAgents} value={tab === "usage" ? usageAgent : selectedAgent} allowAll={tab === "usage"}
-          counts={tab === "usage" ? requestCounts : tab === "sessions" ? sessionCounts.counts : undefined}
-          onOpen={tab === "sessions" ? sessionCounts.refresh : undefined}
-          disabled={sessionActionsBusy || (tab === "config" && configActivity.busy)} onChange={selectAgent} />
-        <nav className="tabs">
-          <button type="button" className="btn-ghost" aria-current={tab === "sessions" ? "page" : undefined} onClick={() => changeTab("sessions")} disabled={sessionActionsBusy}>
-            会话
-          </button>
-          {availableAgents.length > 0 && (
-            <button type="button" className="btn-ghost" aria-current={tab === "config" ? "page" : undefined} onClick={() => changeTab("config")} disabled={sessionActionsBusy}>
-              配置
-            </button>
-          )}
-          <button type="button" className="btn-ghost" aria-current={tab === "usage" ? "page" : undefined} onClick={() => changeTab("usage")} disabled={sessionActionsBusy}>用量</button>
-        </nav>
-        <div className="topbar-actions">
-          {tab !== "usage" && directoryAgent?.dataDir && (
-            <button
-              type="button"
-              className="button-with-icon"
-              onClick={() =>
-                api.openDataDir(directoryAgent.id).catch((e) => showToast(`无法打开数据目录：${e}`, true))
-              }
-              title={`在访达中打开 ${directoryAgent.displayName} 数据目录`}
-            >
-              <UiIcon icon={FolderOpen} />打开数据目录
-            </button>
-          )}
-        </div>
-      </header>
-
-      {tab === "sessions" ? (
-        <ResizableLayout
-          sidebarCollapsed={sidebarCollapsed}
-          sidebar={<Sidebar
+      <ResizableLayout
+        sidebarCollapsed={sidebarCollapsed}
+        sidebar={<Sidebar
+          collapsed={sidebarCollapsed}
+          onToggle={() => setSidebarCollapsed(value => !value)}
+          agentSwitcher={<AgentSwitcher collapsed={sidebarCollapsed}
+            agents={page === "sessions" ? sessionOptions : availableAgents} value={page === "usage" ? usageAgent : selectedAgent} allowAll={page === "usage"}
+            counts={page === "usage" ? requestCounts : page === "sessions" ? sessionCounts.counts : undefined}
+            onOpen={page === "sessions" ? sessionCounts.refresh : undefined}
+            disabled={sessionActionsBusy || (page === "config" && configActivity.busy)} onChange={selectAgent} />}
+          page={page}
+          configAvailable={availableAgents.length > 0}
+          navigationDisabled={sessionActionsBusy}
+          onNavigate={navigate}
+          dataDir={page !== "usage" && directoryAgent?.dataDir ? {
+            agentName: directoryAgent.displayName,
+            open: () => api.openDataDir(directoryAgent.id).catch((e) => showToast(`无法打开数据目录：${e}`, true)),
+          } : undefined}
+        >
+          {page === "sessions" && <ProjectList
             selectedAgent={selectedAgent}
             projects={sidebarGroups}
             selected={selectedProject}
             onSelect={selectProject}
-            collapsed={sidebarCollapsed}
-            onToggle={() => setSidebarCollapsed(value => !value)}
             loading={loading}
             disabled={sessionActionsBusy}
             catalogIncomplete={!!catalogError || catalogWarnings.length > 0}
           />}
-          sessionList={<SessionList
-            scopeKey={JSON.stringify([selectedAgent, selectedProject, catalogFilter])}
-            rows={sessionRows}
-            expanded={expanded}
-            onToggleChildren={toggleChildren}
-            hidingSessionKey={hidingSessionKey}
-            revealSessionKey={activeRevealKey}
-            onRevealComplete={completeReveal}
-            selectedSessionKey={selectedSessionKey}
-            search={search}
-            onSearch={changeSearch}
-            onSelect={session => openSession(session, batchMode)}
-            filter={catalogFilter}
-            onFilterChange={changeFilter}
-            batchMode={batchMode}
-            agent={currentAgent}
-            cnAgent={cnAgent}
-            showCnBadge={mixedQoder}
-            onRequestDelete={requestSessionDelete}
-            onToggleArchive={toggleSessionArchive}
-            toast={showToast}
-            checkedSessionKeys={checkedSessionKeys}
-            deletableKeys={deletableKeys}
-            onToggleBatch={toggleBatch}
-            onToggleAll={toggleAll}
-            onDeleteSelected={requestBatchDelete}
-            onCleanupEmpty={requestEmptyCleanup}
-            disabled={sessionActionsBusy}
-            loading={loading}
-            refreshing={refreshing}
-            loadError={catalogError}
-            warnings={catalogWarnings}
-            onRetryLoad={refreshCatalog}
-            failures={batchFailures}
-            searchHits={contentSearch.hits}
-            searchPending={contentSearch.pending}
-            searchSkipped={contentSearch.skipped}
-            searchError={contentSearch.error}
-            onRetrySearch={contentSearch.retry}
-            showPaths={selectedProject === null}
-            hiddenPathSessionKeys={hiddenPathKeys}
-            displayRoots={groupHints}
-          />}
-        >
-          {selectedDetail && detailAgent && loadedSession ? (
-            <SessionDetailView
-              detail={selectedDetail}
-              reading={loadedSession.reading}
-              agent={detailAgent}
-              onRequestDelete={requestSessionDelete}
-              onToggleArchive={toggleSessionArchive}
-              onOpenParent={parent ? openParentSession : undefined}
-              onReveal={hidingSessionKey && selectedSessionKey ? () => setRevealKey(selectedSessionKey) : undefined}
-              actionsDisabled={sessionActionsBusy}
-              toast={showToast}
-              searchTarget={searchTarget?.query === query ? searchTarget : null}
-              onRetryRead={() => void openSession(selectedDetail.meta)}
-            />
-          ) : readRequest ? (
-            <div className="detail-read-state" aria-busy={readRequest.pending}>
-              {readRequest.error ? <ReadDiagnostics
-                title={/^stage: (parse_json|decode_utf8)$/m.test(readRequest.error) ? "无法解析会话正文" : "无法读取会话正文"}
-                errors={[readRequest.error]}
-                retry={() => void openSession(readRequest.session)}
-                busy={readRequest.pending}
-              /> : <p role="status">正在读取会话…</p>}
-            </div>
-          ) : (
-            <div className="placeholder">选择会话以查看内容</div>
-          )}
-        </ResizableLayout>
-      ) : tab === "config" ? (
-        <main className="main single">
-          {selectedAgent ? (
+        </Sidebar>}
+        sessionList={page === "sessions" ? <SessionList
+          scopeKey={JSON.stringify([selectedAgent, selectedProject, catalogFilter])}
+          rows={sessionRows}
+          expanded={expanded}
+          onToggleChildren={toggleChildren}
+          hidingSessionKey={hidingSessionKey}
+          revealSessionKey={activeRevealKey}
+          onRevealComplete={completeReveal}
+          selectedSessionKey={selectedSessionKey}
+          search={search}
+          onSearch={changeSearch}
+          onSelect={session => openSession(session, batchMode)}
+          filter={catalogFilter}
+          onFilterChange={changeFilter}
+          batchMode={batchMode}
+          agent={currentAgent}
+          cnAgent={cnAgent}
+          showCnBadge={mixedQoder}
+          onRequestDelete={requestSessionDelete}
+          onToggleArchive={toggleSessionArchive}
+          toast={showToast}
+          checkedSessionKeys={checkedSessionKeys}
+          deletableKeys={deletableKeys}
+          onToggleBatch={toggleBatch}
+          onToggleAll={toggleAll}
+          onDeleteSelected={requestBatchDelete}
+          onCleanupEmpty={requestEmptyCleanup}
+          disabled={sessionActionsBusy}
+          loading={loading}
+          refreshing={refreshing}
+          loadError={catalogError}
+          warnings={catalogWarnings}
+          onRetryLoad={refreshCatalog}
+          failures={batchFailures}
+          searchHits={contentSearch.hits}
+          searchPending={contentSearch.pending}
+          searchSkipped={contentSearch.skipped}
+          searchError={contentSearch.error}
+          onRetrySearch={contentSearch.retry}
+          showPaths={selectedProject === null}
+          hiddenPathSessionKeys={hiddenPathKeys}
+          displayRoots={groupHints}
+        /> : undefined}
+      >
+        {page === "config" ? (
+          selectedAgent ? (
             <ConfigPanel
               key={selectedAgent}
               agent={selectedAgent}
@@ -673,12 +625,37 @@ export default function App() {
               toast={showToast}
               onActivityChange={onConfigActivity}
             />
-          ) : (
-            <div className="placeholder">选择 Agent 以查看配置</div>
-          )}
-        </main>
-      ) : detectedAgents === null ? <main className="main single"><div className="placeholder">正在读取 Agent…</div></main>
-        : <UsagePanel agents={agents} agent={usageAgent} onRequestCounts={setRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />}
+          ) : <div className="placeholder">选择 Agent 以查看配置</div>
+        ) : page === "usage" ? (
+          detectedAgents === null ? <div className="placeholder">正在读取 Agent…</div>
+            : <UsagePanel agents={agents} agent={usageAgent} onRequestCounts={setRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />
+        ) : selectedDetail && detailAgent && loadedSession ? (
+          <SessionDetailView
+            detail={selectedDetail}
+            reading={loadedSession.reading}
+            agent={detailAgent}
+            onRequestDelete={requestSessionDelete}
+            onToggleArchive={toggleSessionArchive}
+            onOpenParent={parent ? openParentSession : undefined}
+            onReveal={hidingSessionKey && selectedSessionKey ? () => setRevealKey(selectedSessionKey) : undefined}
+            actionsDisabled={sessionActionsBusy}
+            toast={showToast}
+            searchTarget={searchTarget?.query === query ? searchTarget : null}
+            onRetryRead={() => void openSession(selectedDetail.meta)}
+          />
+        ) : readRequest ? (
+          <div className="detail-read-state" aria-busy={readRequest.pending}>
+            {readRequest.error ? <ReadDiagnostics
+              title={/^stage: (parse_json|decode_utf8)$/m.test(readRequest.error) ? "无法解析会话正文" : "无法读取会话正文"}
+              errors={[readRequest.error]}
+              retry={() => void openSession(readRequest.session)}
+              busy={readRequest.pending}
+            /> : <p role="status">正在读取会话…</p>}
+          </div>
+        ) : (
+          <div className="placeholder">选择会话以查看内容</div>
+        )}
+      </ResizableLayout>
 
       {configNavigation && <ConfirmDialog title="放弃未保存的修改？" message={`${configNavigation.label}后，未保存的配置将丢失。`} confirmLabel="放弃修改" onCancel={() => setConfigNavigation(null)} onConfirm={() => {
         const action = configNavigation.action;

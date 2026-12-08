@@ -18,11 +18,16 @@ const pass = (label) => console.log(`PASS ${++checks}: ${label}`);
 const sidebarDivider = page.getByRole("separator", { name: "调整侧栏宽度", exact: true });
 const listDivider = page.getByRole("separator", { name: "调整会话列表宽度", exact: true });
 
-const sizes = () => page.evaluate(() => Object.fromEntries(["sidebar", "session-list", "detail-pane"].map((name) => [name, document.querySelector(`.${name}`)?.getBoundingClientRect().width ?? 0])));
+const sizes = () => page.evaluate(() => Object.fromEntries(["sidebar", "session-list", "content-pane"].map((name) => [name, document.querySelector(`.${name}`)?.getBoundingClientRect().width ?? 0])));
 const expectSizes = async (sidebar, sessions) => page.waitForFunction(({ sidebar, sessions }) =>
   Math.abs(document.querySelector(".sidebar").getBoundingClientRect().width - sidebar) < 1
   && (sessions === undefined || Math.abs(document.querySelector(".session-list").getBoundingClientRect().width - sessions) < 1), { sidebar, sessions });
 const saved = () => page.evaluate((key) => localStorage.getItem(key), storageKey);
+const savedWidths = async () => JSON.parse(await saved()).panelWidths;
+const expectToggle = (shown) => page.waitForFunction((shown) => {
+  const { opacity, pointerEvents } = getComputedStyle(document.querySelector(".sidebar-toggle"));
+  return shown ? opacity === "1" && pointerEvents === "auto" : opacity === "0" && pointerEvents === "none";
+}, shown);
 async function drag(divider, delta, whileHeld) {
   const box = await divider.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + 100);
@@ -55,7 +60,7 @@ async function checkCardRows(wrapped) {
 }
 async function checkBounds() {
   const current = await sizes();
-  assert.ok(current.sidebar >= 180 && current["session-list"] >= 260 && current["detail-pane"] >= 360, JSON.stringify(current));
+  assert.ok(current.sidebar >= 180 && current["session-list"] >= 260 && current["content-pane"] >= 360, JSON.stringify(current));
   assert.equal(await page.locator(".main").evaluate((el) => el.scrollWidth <= el.clientWidth), true);
   assert.equal(await page.locator("body").evaluate((el) => el.classList.contains("resizing-panels")), false);
 }
@@ -98,7 +103,7 @@ try {
   await page.keyboard.press("Shift");
   for (const divider of [sidebarDivider, listDivider]) {
     assert.equal(await divider.evaluate((el) => getComputedStyle(el).outlineStyle), "none", "拖动结束后不应残留焦点外框");
-    assert.equal(await divider.evaluate((el) => getComputedStyle(el, "::before").width), "1px", "鼠标移开后分隔线应恢复细线");
+    assert.equal(await divider.evaluate((el) => getComputedStyle(el).boxShadow), "none", "鼠标移开后分隔线应恢复细线");
   }
   assert.ok(await prompt.isVisible());
   await checkBounds();
@@ -122,11 +127,15 @@ try {
   await page.locator(".session-card").click();
   await prompt.waitFor();
   const beforeCollapse = await sizes();
-  const beforeCollapsePrefs = await saved();
-  const collapseSidebar = page.getByRole("button", { name: "收起项目列表", exact: true });
-  const expandSidebar = page.getByRole("button", { name: "展开项目列表", exact: true });
+  const beforeCollapseWidths = await savedWidths();
+  const collapseSidebar = page.getByRole("button", { name: "收起侧栏", exact: true });
+  const expandSidebar = page.getByRole("button", { name: "展开侧栏", exact: true });
+  await page.mouse.move(1500, 700);
+  await expectToggle(false);
+  await page.mouse.move((await page.locator(".sidebar").boundingBox()).width + 20, 700);
+  await expectToggle(true);
   await collapseSidebar.press("Space");
-  await expectSizes(44, 440);
+  await expectSizes(48, 440);
   assert.equal(await expandSidebar.getAttribute("aria-expanded"), "false");
   assert.equal(await expandSidebar.evaluate(el => document.activeElement === el), true);
   assert.equal(await project.isVisible(), false);
@@ -134,25 +143,33 @@ try {
   assert.equal(await sidebarDivider.count(), 0);
   assert.equal(await page.locator(".session-card").count(), 1);
   assert.ok(await prompt.isVisible());
-  assert.ok((await sizes())["detail-pane"] > beforeCollapse["detail-pane"]);
-  assert.equal(await saved(), beforeCollapsePrefs);
+  assert.ok((await sizes())["content-pane"] > beforeCollapse["content-pane"]);
+  assert.deepEqual(await savedWidths(), beforeCollapseWidths);
 
   await page.setViewportSize({ width: 960, height: 600 });
-  await page.locator('[aria-label="调整会话列表宽度"][aria-valuemax="548"]').waitFor();
+  await page.locator('[aria-label="调整会话列表宽度"][aria-valuemax="551"]').waitFor();
   await drag(listDivider, 1000);
-  await expectSizes(44, 548);
-  assert.equal((await sizes())["detail-pane"], 360);
-  await drag(listDivider, -108);
-  await expectSizes(44, 440);
-  assert.equal(await saved(), beforeCollapsePrefs, "resizing the session list must keep the expanded project width");
+  await expectSizes(48, 551);
+  assert.equal((await sizes())["content-pane"], 360);
+  await drag(listDivider, -111);
+  await expectSizes(48, 440);
+  assert.deepEqual(await savedWidths(), beforeCollapseWidths, "resizing the session list must keep the expanded sidebar width");
   await page.setViewportSize({ width: 1600, height: 800 });
+  await page.locator(".sidebar").hover();
   await expandSidebar.click();
   await expectSizes(300, 440);
   assert.equal(await collapseSidebar.getAttribute("aria-expanded"), "true");
   assert.equal(await project.evaluate(el => el.classList.contains("active")), true);
   assert.ok(await sidebarDivider.isVisible());
   assert.ok(await prompt.isVisible());
-  pass("collapsing projects frees space without losing selection or the saved width");
+  await collapseSidebar.click();
+  await page.reload();
+  await page.locator(".session-card").first().waitFor();
+  await expectSizes(48, 440);
+  await page.locator(".sidebar").hover();
+  await expandSidebar.click();
+  await expectSizes(300, 440);
+  pass("the edge handle collapses the sidebar, keeps the selection and saved width, and the state survives a reload");
 
   await page.reload();
   await page.locator(".session-card").first().waitFor();
@@ -169,12 +186,12 @@ try {
   await page.getByRole("searchbox").click();
   await page.keyboard.press("Shift+Tab");
   assert.equal(await sidebarDivider.evaluate((el) => document.activeElement === el), true);
-  assert.equal(await sidebarDivider.evaluate((el) => getComputedStyle(el, "::before").width), "3px", "键盘导航需要可见焦点");
+  assert.notEqual(await sidebarDivider.evaluate((el) => getComputedStyle(el).boxShadow), "none", "键盘导航需要可见焦点");
   await page.keyboard.press("ArrowRight");
   await expectSizes(310, 440);
   await page.keyboard.press("Shift+ArrowLeft");
   await expectSizes(260, 440);
-  await sidebarDivider.dblclick();
+  await sidebarDivider.dblclick({ position: { x: 0, y: 100 } });
   await expectSizes(220, 440);
   await listDivider.dblclick();
   await expectSizes(220, 320);
@@ -186,11 +203,11 @@ try {
   await expectSizes(180, 260);
   await drag(sidebarDivider, 4000);
   await checkBounds();
-  assert.equal(Math.round((await sizes())["detail-pane"]), 360);
-  await sidebarDivider.dblclick();
+  assert.equal(Math.round((await sizes())["content-pane"]), 360);
+  await sidebarDivider.dblclick({ position: { x: 0, y: 100 } });
   await drag(listDivider, 4000);
   await checkBounds();
-  assert.equal(Math.round((await sizes())["detail-pane"]), 360);
+  assert.equal(Math.round((await sizes())["content-pane"]), 360);
   await listDivider.dblclick();
   await expectSizes(220, 320);
   pass("dragging beyond the viewport respects both narrow-column and conversation minimums");
@@ -218,20 +235,27 @@ try {
   pass("Escape and losing focus cancel an unfinished drag and clear capture/cursor state");
 
   await drag(sidebarDivider, 40);
-  await page.locator(".tabs button", { hasText: "配置" }).click();
+  await page.getByRole("button", { name: "配置", exact: true }).click();
   await page.locator(".config-file").first().waitFor();
-  assert.equal(await page.getByRole("separator").count(), 0);
-  assert.equal(await page.locator(".sidebar").count(), 0);
-  assert.equal(await page.getByRole("combobox", { name: "当前 Agent" }).count(), 1);
-  await page.locator(".tabs button", { hasText: "会话" }).click();
-  await page.locator(".session-card").first().waitFor();
-  await expectSizes(260, 320);
-  pass("configuration uses the full page; returning restores the session panel widths");
-
-  await drag(sidebarDivider, 50);
-  await expectSizes(310, 320);
+  assert.equal(await page.getByRole("separator").count(), 1);
+  assert.equal(await page.locator(".sidebar-projects").count(), 0);
+  await expectSizes(260);
   await page.setViewportSize({ width: 960, height: 600 });
-  await page.waitForFunction(() => document.querySelector(".sidebar").getBoundingClientRect().width < 310);
+  await drag(sidebarDivider, 1000);
+  const widest = (await sizes()).sidebar;
+  await page.getByRole("button", { name: "会话", exact: true }).click();
+  await page.locator(".session-card").first().waitFor();
+  await expectSizes(widest);
+  assert.ok((await sizes())["session-list"] >= 260 && Math.round((await sizes())["content-pane"]) >= 360);
+  await page.setViewportSize({ width: 1600, height: 800 });
+  await sidebarDivider.dblclick({ position: { x: 0, y: 100 } });
+  await expectSizes(220, 320);
+  pass("every page shares one sidebar width, bounded so the session page still fits");
+
+  await drag(sidebarDivider, 100);
+  await expectSizes(320, 320);
+  await page.setViewportSize({ width: 960, height: 600 });
+  await page.waitForFunction(() => document.querySelector(".sidebar").getBoundingClientRect().width < 320);
   const agentTop = (await page.locator(".agent-switcher").boundingBox()).y;
   const allTop = (await page.locator(".sidebar-projects-header").boundingBox()).y;
   await page.locator(".sidebar-project-list .project-item").first().hover();

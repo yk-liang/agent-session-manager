@@ -3,6 +3,8 @@ export interface UsageTokens {
   outputRecorded?: boolean;
   inputIncomplete?: boolean;
   outputIncomplete?: boolean;
+  /** 记录了计量但服务端没有回传 Token。 */
+  unreported?: boolean;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -96,6 +98,8 @@ export interface RequestMetadata {
   parentSessionId?: string;
   effort: string | null;
   tier: string | null;
+  /** Qoder 按请求记录的 Credits 消耗。 */
+  credits?: number;
   version: string | null;
   source: string | null;
   stop: string | null;
