@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { previewEmptySessions } from "../api";
-import type { AgentInfo, EmptySessionCandidate } from "../types";
+import type { AgentInfo, EmptySessionCandidate, HostId } from "../types";
 import { QODER_CN } from "../sessionSources";
 import { displaySessionId, formatLocalDateTime, formatSize, sessionKey, shortPath } from "../utils";
 import { Checkbox } from "./Checkbox";
@@ -10,6 +10,7 @@ import ReadDiagnostics from "./ReadDiagnostics";
 import UiIcon from "./UiIcon";
 
 interface Props {
+  host: HostId;
   agent: AgentInfo;
   project: string | null;
   scopeLabel: string;
@@ -17,19 +18,19 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function EmptySessionCleanupDialog({ agent, project, scopeLabel, onConfirm, onCancel }: Props) {
+export default function EmptySessionCleanupDialog({ host, agent, project, scopeLabel, onConfirm, onCancel }: Props) {
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof previewEmptySessions>> | null>(null);
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
-    void previewEmptySessions(agent.id, project).then(
+    void previewEmptySessions(agent.id, project, host).then(
       result => { if (active) setPreview(result); },
       error => { if (active) setPreview({ sessions: [], kept: 0, warnings: [String(error)] }); },
     );
     return () => { active = false; };
-  }, [agent.id, project, attempt]);
+  }, [host, agent.id, project, attempt]);
 
   const sessions = preview?.sessions ?? [];
   const targets = sessions.filter(session => !excluded.has(sessionKey(session)));

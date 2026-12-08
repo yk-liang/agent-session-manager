@@ -13,7 +13,7 @@ const exported=path.join(privateDir,'fixture.json');
 
 let browser;
 try {
-  const run=await promisify(execFile)('cargo',['test','--offline','--locked','export_ordered_fixture_for_browser_if_requested','--','--nocapture'],
+  const run=await promisify(execFile)('cargo',['test','-p','asm-core','--offline','--locked','export_ordered_fixture_for_browser_if_requested','--','--nocapture'],
     {cwd:path.resolve('src-tauri'),env:{...process.env,ASM_OPENCODE_EXPORT:exported},timeout:180000});
   assert.match(run.stdout,/1 passed/);
   const fixture=JSON.parse(readFileSync(exported,'utf8'));

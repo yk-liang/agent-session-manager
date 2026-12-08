@@ -2,12 +2,15 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { watchSessions } from "./api";
 import type { AutoRefreshScheduler } from "./autoRefresh";
+import type { HostId } from "./types";
+import { unwrapHostEvent } from "./useRemoteHosts";
 
 interface ChangeSignal { agent: string; generation: number; error?: string }
 let generation = Date.now();
 const nextGeneration = () => (generation = Math.max(generation + 1, Date.now()));
 
 export function observeSessionChanges(
+  host: HostId,
   agent: string,
   scheduler: AutoRefreshScheduler,
   onError: (error: string) => void,
@@ -29,7 +32,7 @@ export function observeSessionChanges(
     if (!foreground) scheduler.setActive(false);
     const ticket = watchGeneration = nextGeneration();
     try {
-      if (native) await watchSessions(foreground ? agent : null, ticket);
+      if (native) await watchSessions(foreground ? agent : null, ticket, host);
     } catch (error) {
       if (!disposed && ticket === watchGeneration && foreground) onError(String(error));
     }
@@ -52,8 +55,9 @@ export function observeSessionChanges(
   document.addEventListener("visibilitychange", visibility);
 
   const subscriptions = native ? Promise.allSettled([
-    listen<ChangeSignal>("session-files-changed", ({ payload }) => {
-      if (disposed || !active || payload.agent !== agent || payload.generation !== watchGeneration) return;
+    listen<unknown>("session-files-changed", ({ payload: raw }) => {
+      const { host: eventHost, payload } = unwrapHostEvent<ChangeSignal>(raw);
+      if (disposed || !active || eventHost !== host || payload.agent !== agent || payload.generation !== watchGeneration) return;
       if (payload.error) onError(payload.error);
       scheduler.request("change");
     }),
@@ -72,7 +76,7 @@ export function observeSessionChanges(
     window.removeEventListener("focus", focus);
     window.removeEventListener("blur", blur);
     document.removeEventListener("visibilitychange", visibility);
-    if (native) void watchSessions(null, nextGeneration()).catch(() => {});
+    if (native) void watchSessions(null, nextGeneration(), host).catch(() => {});
     void subscriptions.then(results => {
       for (const result of results) if (result.status === "fulfilled") result.value();
     }).catch(() => {});

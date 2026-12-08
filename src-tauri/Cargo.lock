@@ -12,17 +12,15 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "agent-session-manager"
 version = "0.1.41"
 dependencies = [
+ "asm-core",
+ "base64 0.22.1",
  "block2",
- "chrono",
  "dirs",
- "jsonc-parser",
+ "glob",
  "libc",
- "memchr",
- "notify",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -33,11 +31,6 @@ dependencies = [
  "tauri-plugin-shell",
  "tauri-plugin-single-instance",
  "tempfile",
- "toml 0.9.12+spec-1.1.0",
- "trash",
- "tree-sitter",
- "tree-sitter-javascript",
- "zstd",
 ]
 
 [[package]]
@@ -98,6 +91,31 @@ dependencies = [
  "windows-sys 0.60.2",
  "wl-clipboard-rs",
  "x11rb",
+]
+
+[[package]]
+name = "asm-core"
+version = "0.1.41"
+dependencies = [
+ "chrono",
+ "dirs",
+ "jsonc-parser",
+ "libc",
+ "memchr",
+ "notify",
+ "objc2",
+ "objc2-foundation",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "trash",
+ "tree-sitter",
+ "tree-sitter-javascript",
+ "url",
+ "zstd",
 ]
 
 [[package]]

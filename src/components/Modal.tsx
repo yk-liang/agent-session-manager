@@ -28,7 +28,10 @@ export default function Modal({ title, className, closeLabel = "关闭", busy = 
   }, []);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) dismiss();
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const modals = document.querySelectorAll('[aria-modal="true"]');
+      if (modals.length > 0 && modals[modals.length - 1] !== dialog.current) return;
+      dismiss();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);

@@ -8,7 +8,9 @@ import type {
   Catalog,
   CatalogFilter,
   CurrentConfig,
+  HostId,
   ProfileSummary,
+  RemoteHostStatus,
   SessionDetail,
   ConfigWorkspace,
   ConfigValidation,
@@ -23,28 +25,53 @@ import type {
   SessionRef,
 } from "./types";
 
-export const listAgents = () => invoke<AgentInfo[]>("list_agents");
-export const countSessions = (agent: string, filter: CatalogFilter) =>
-  invoke<number | null>("count_sessions", { agent, ...filter, groupEditions: agent === "qoder" });
+const hostArg = (host: HostId): { host?: string } => (host === null ? {} : { host });
+
+export const listSshHosts = () => invoke<string[]>("list_ssh_hosts");
+export const disconnectRemoteHost = (host: string) =>
+  invoke<void>("disconnect_remote_host", { host });
+export const remoteHostStatuses = () => invoke<RemoteHostStatus[]>("remote_host_statuses");
+export const connectRemoteHost = (host: string) =>
+  invoke<void>("connect_remote_host", { host });
+export const loginRemoteHost = (host: string, terminal: TerminalPreference = "auto") =>
+  invoke<TerminalApp>("login_remote_host", { host, terminal });
+export const cancelRemoteLogin = (host: string) =>
+  invoke<void>("cancel_remote_login", { host });
+
+export const listAgents = (host: HostId = null) => invoke<AgentInfo[]>("list_agents", hostArg(host));
+export const countSessions = (agent: string, filter: CatalogFilter, host: HostId = null) =>
+  invoke<number | null>("count_sessions", { agent, ...filter, groupEditions: agent === "qoder", ...hostArg(host) });
 export const openDataDir = (agent: string) => invoke<void>("open_data_dir", { agent });
 
-export const usageSyncStatus = () => invoke<import("./usage/types").UsageSyncState>("usage_sync_status");
-export const checkUsageNow = () => invoke<void>("check_usage_now");
-export const recollectUsage = (agent: string) => invoke<import("./usage/types").UsageSyncState>("recollect_usage", { agent });
+export const usageSyncStatus = (host: HostId = null) =>
+  invoke<import("./usage/types").UsageSyncState>("usage_sync_status", hostArg(host));
+export const checkUsageNow = (host: HostId = null) => invoke<void>("check_usage_now", hostArg(host));
+export const recollectUsage = (agent: string, host: HostId = null) =>
+  invoke<import("./usage/types").UsageSyncState>("recollect_usage", { agent, ...hostArg(host) });
 let summaryGeneration = Date.now();
 export const nextSummaryGeneration = () => ++summaryGeneration;
-export const readUsageSummary = (query: import("./usage/types").UsageSummaryQuery, generation: number) => invoke<import("./usage/types").UsageSummary>("read_usage_summary", { query, generation });
-export const cancelUsageSummary = () => invoke<void>("cancel_usage_summary", { generation: nextSummaryGeneration() });
+export const readUsageSummary = (
+  query: import("./usage/types").UsageSummaryQuery,
+  generation: number,
+  host: HostId = null,
+) => invoke<import("./usage/types").UsageSummary>("read_usage_summary", { query, generation, ...hostArg(host) });
+export const cancelUsageSummary = (host: HostId = null) =>
+  invoke<void>("cancel_usage_summary", { generation: nextSummaryGeneration(), ...hostArg(host) });
 let eventGeneration = Date.now();
 export const nextEventGeneration = () => ++eventGeneration;
-export const readRequestEvents = (query: import("./usage/types").EventQuery, generation: number) =>
-  invoke<import("./usage/types").EventPage>("read_request_events", { query, generation });
-export const cancelRequestEvents = () => invoke<void>("cancel_request_events", { generation: nextEventGeneration() });
-export const clearOrphanRequests = (agents: string[], olderThanDays: number | null) =>
-  invoke<number>("clear_orphan_requests", { query: { agents, olderThanDays } });
-export const getModelPrices = (agent?: string) =>
+export const readRequestEvents = (
+  query: import("./usage/types").EventQuery,
+  generation: number,
+  host: HostId = null,
+) => invoke<import("./usage/types").EventPage>("read_request_events", { query, generation, ...hostArg(host) });
+export const cancelRequestEvents = (host: HostId = null) =>
+  invoke<void>("cancel_request_events", { generation: nextEventGeneration(), ...hostArg(host) });
+export const clearOrphanRequests = (agents: string[], olderThanDays: number | null, host: HostId = null) =>
+  invoke<number>("clear_orphan_requests", { query: { agents, olderThanDays }, ...hostArg(host) });
+export const getModelPrices = (agent?: string, host: HostId = null) =>
   invoke<import("./usage/types").ModelPricesResponse>("get_model_prices", {
     agent: agent && agent !== "all" ? agent : null,
+    ...hostArg(host),
   });
 export const setCustomPrice = (input: import("./usage/types").CustomPriceInput) =>
   invoke<import("./usage/types").PricingCatalogStatus>("set_custom_price", { input });
@@ -55,35 +82,80 @@ export const refreshReferencePrices = () =>
 export const searchReferencePrices = (query: string, limit = 30) =>
   invoke<import("./usage/types").ReferenceSearchItem[]>("search_reference_prices", { query, limit });
 
-export async function catalog(agent: string, filter: CatalogFilter, generation: number, revision?: number) {
-  const view = await invoke<Catalog | SourceCatalogs | null>("catalog", { agent, ...filter, generation, revision, groupEditions: agent === "qoder" });
+export async function catalog(
+  agent: string,
+  filter: CatalogFilter,
+  generation: number,
+  revision?: number,
+  host: HostId = null,
+) {
+  const view = await invoke<Catalog | SourceCatalogs | null>("catalog", {
+    agent,
+    ...filter,
+    generation,
+    revision,
+    groupEditions: agent === "qoder",
+    ...hostArg(host),
+  });
   return view && "sources" in view ? mergeSourceCatalogs(view) : view;
 }
 
 let catalogGeneration = Date.now();
 export const nextCatalogGeneration = () => ++catalogGeneration;
-export const refineCatalog = (agent: string, filter: CatalogFilter, generation: number, revision?: number) =>
-  invoke<Catalog | null>("refine_catalog", { agent, ...filter, generation, revision });
-export const cancelCatalog = () =>
-  invoke<void>("cancel_catalog", { generation: nextCatalogGeneration() });
-export const readToolPayload = (token: string) => invoke<import("./types").ContentBlock>("read_tool_payload", { token });
+export const refineCatalog = (
+  agent: string,
+  filter: CatalogFilter,
+  generation: number,
+  revision?: number,
+  host: HostId = null,
+) => invoke<Catalog | null>("refine_catalog", { agent, ...filter, generation, revision, ...hostArg(host) });
+export const cancelCatalog = (host: HostId = null) =>
+  invoke<void>("cancel_catalog", { generation: nextCatalogGeneration(), ...hostArg(host) });
+export const readToolPayload = (token: string, host: HostId = null) =>
+  invoke<import("./types").ContentBlock>("read_tool_payload", { token, ...hostArg(host) });
 
-export const watchSessions = (agent: string | null, generation: number) =>
-  invoke<void>("watch_sessions", { agent, generation });
+export const watchSessions = (agent: string | null, generation: number, host: HostId = null) =>
+  invoke<void>("watch_sessions", { agent, generation, ...hostArg(host) });
 
-export async function readSession(agent: string, projectDir: string, sessionId: string) {
-  const detail = await invoke<SessionDetail>("read_session", { agent, projectDir, sessionId, view: true });
+export async function readSession(
+  agent: string,
+  projectDir: string,
+  sessionId: string,
+  host: HostId = null,
+) {
+  const detail = await invoke<SessionDetail>("read_session", {
+    agent,
+    projectDir,
+    sessionId,
+    view: true,
+    ...hostArg(host),
+  });
   return { ...detail, meta: sourceSession(agent, detail.meta) };
 }
 
 const rawRefs = (sessions: SessionRef[]) => sessions.map(({ projectDir, sessionId }) => ({ projectDir, sessionId }));
 
-export async function searchConversations(view: string, query: string, sessions: SessionMeta[], signal: AbortSignal) {
+let searchGeneration = Date.now();
+const nextSearchGeneration = () => ++searchGeneration;
+
+export async function searchConversations(
+  view: string,
+  query: string,
+  sessions: SessionMeta[],
+  signal: AbortSignal,
+  host: HostId = null,
+) {
+  const generation = nextSearchGeneration();
   const results: ConversationSearchResult = { hits: [], skipped: 0, cancelled: false };
   for (const [agent, targets] of sessionsBySource(view, sessions)) {
-    // 后端一次只处理一个搜索。切换关键词后，旧请求不能再启动下一来源、取消新搜索。
     if (signal.aborted) { results.cancelled = true; break; }
-    const result = await invoke<ConversationSearchResult>("search_conversations", { agent, query, targets: rawRefs(targets) });
+    const result = await invoke<ConversationSearchResult>("search_conversations", {
+      agent,
+      query,
+      targets: rawRefs(targets),
+      generation,
+      ...hostArg(host),
+    });
     if (result.cancelled) { results.cancelled = true; break; }
     results.skipped += result.skipped;
     for (const hit of result.hits) results.hits.push(sourceRef(agent, hit));
@@ -91,7 +163,8 @@ export async function searchConversations(view: string, query: string, sessions:
   return results;
 }
 
-export const cancelConversationSearch = () => invoke<void>("cancel_conversation_search");
+export const cancelConversationSearch = (host: HostId = null) =>
+  invoke<void>("cancel_conversation_search", { generation: nextSearchGeneration(), ...hostArg(host) });
 
 type DeleteResult = { removed: SessionRef[]; failures: { session: SessionRef; error: string }[] };
 
@@ -101,8 +174,11 @@ interface EmptySessionPreviews {
   warnings: string[];
 }
 
-export async function previewEmptySessions(view: string, project: string | null) {
-  const preview = await invoke<EmptySessionPreviews>("preview_empty_sessions", { agent: view });
+export async function previewEmptySessions(view: string, project: string | null, host: HostId = null) {
+  const preview = await invoke<EmptySessionPreviews>("preview_empty_sessions", {
+    agent: view,
+    ...hostArg(host),
+  });
   const sources = Object.entries(preview.sources);
   const catalog = preview.grouped ? mergeSourceCatalogs({ sources: Object.fromEntries(sources.map(([id, result]) => [id, result.catalog])) })
     : sources[0]?.[1].catalog;
@@ -127,14 +203,28 @@ export async function previewEmptySessions(view: string, project: string | null)
   return { sessions, kept, warnings: [...preview.warnings, ...catalog.warnings] };
 }
 
-export const deleteSessions = (view: string, sessions: SessionRef[], onProgress: (settled: number) => void) =>
+export const deleteSessions = (
+  view: string,
+  sessions: SessionRef[],
+  onProgress: (settled: number) => void,
+  host: HostId = null,
+) =>
   deleteBySource(view, sessions, onProgress, (agent, targets, progress) =>
-    invoke<DeleteResult>("delete_sessions", { agent, sessions: rawRefs(targets), progress }));
+    invoke<DeleteResult>("delete_sessions", { agent, sessions: rawRefs(targets), progress, ...hostArg(host) }));
 
-export const deleteEmptySessions = (view: string, sessions: EmptySessionTarget[], onProgress: (settled: number) => void) =>
+export const deleteEmptySessions = (
+  view: string,
+  sessions: EmptySessionTarget[],
+  onProgress: (settled: number) => void,
+  host: HostId = null,
+) =>
   deleteBySource(view, sessions, onProgress, (agent, targets, progress) =>
-    invoke<DeleteResult>("delete_empty_sessions", { agent,
-      targets: targets.map(({ sessionId, projectDir, revision }) => ({ sessionId, projectDir, revision })), progress }));
+    invoke<DeleteResult>("delete_empty_sessions", {
+      agent,
+      targets: targets.map(({ sessionId, projectDir, revision }) => ({ sessionId, projectDir, revision })),
+      progress,
+      ...hostArg(host),
+    }));
 
 /** 各来源分批持有用量账本写锁；即使下一批失败，也保留已完成来源的结果。 */
 async function deleteBySource<T extends SessionRef>(view: string, sessions: T[], onProgress: (settled: number) => void,
@@ -159,12 +249,19 @@ async function deleteBySource<T extends SessionRef>(view: string, sessions: T[],
   return result;
 }
 
-export const setSessionArchived = (agent: string, session: SessionMeta, archived: boolean) =>
-  invoke<{ changed: { session: SessionRef; archived: boolean }[]; error: string | null } | null>("set_session_archived",
-    { agent, projectDir: session.projectDir, sessionId: session.sessionId, archived });
+export const setSessionArchived = (
+  agent: string,
+  session: SessionMeta,
+  archived: boolean,
+  host: HostId = null,
+) =>
+  invoke<{ changed: { session: SessionRef; archived: boolean }[]; error: string | null } | null>(
+    "set_session_archived",
+    { agent, projectDir: session.projectDir, sessionId: session.sessionId, archived, ...hostArg(host) },
+  );
 
-export const resumeCommand = (agent: string, sessionId: string, fork = false) =>
-  invoke<string | null>("resume_command", { agent, sessionId, fork });
+export const resumeCommand = (agent: string, sessionId: string, fork = false, host: HostId = null) =>
+  invoke<string | null>("resume_command", { agent, sessionId, fork, ...hostArg(host) });
 
 export const resumeInTerminal = (
   agent: string,
@@ -172,6 +269,7 @@ export const resumeInTerminal = (
   cwd?: string,
   fork = false,
   terminal: TerminalPreference = "auto",
+  host: HostId = null,
 ) =>
   invoke<TerminalApp>("resume_in_terminal", {
     agent,
@@ -179,53 +277,59 @@ export const resumeInTerminal = (
     cwd: cwd ?? null,
     fork,
     terminal,
+    ...hostArg(host),
   });
 
 export const terminalOptions = () => invoke<TerminalOptions>("terminal_options");
 
-export const getCurrentConfig = (agent: string) =>
-  invoke<CurrentConfig>("get_current_config", { agent });
+export const getCurrentConfig = (agent: string, host: HostId = null) =>
+  invoke<CurrentConfig>("get_current_config", { agent, ...hostArg(host) });
 
-export const listProfiles = (agent: string) =>
-  invoke<ProfileSummary[]>("list_profiles", { agent });
+export const listProfiles = (agent: string, host: HostId = null) =>
+  invoke<ProfileSummary[]>("list_profiles", { agent, ...hostArg(host) });
 
 export const saveProfile = (
   agent: string,
   name: string,
   expectedRevision: string,
-) => invoke<ProfileSummary>("save_profile", { agent, name, expectedRevision });
+  host: HostId = null,
+) => invoke<ProfileSummary>("save_profile", { agent, name, expectedRevision, ...hostArg(host) });
 
-export const deleteProfile = (agent: string, name: string) =>
-  invoke<void>("delete_profile", { agent, name });
+export const deleteProfile = (agent: string, name: string, host: HostId = null) =>
+  invoke<void>("delete_profile", { agent, name, ...hostArg(host) });
 
 export const updateConfigFile = (
   agent: string,
   key: string,
   content: string,
   expectedRevision: string,
+  host: HostId = null,
 ) =>
-  invoke<void>("update_config_file", { agent, key, content, expectedRevision });
+  invoke<void>("update_config_file", { agent, key, content, expectedRevision, ...hostArg(host) });
 
-export const getConfigWorkspace = (agent: string) =>
-  invoke<ConfigWorkspace>("get_config_workspace", { agent });
+export const getConfigWorkspace = (agent: string, host: HostId = null) =>
+  invoke<ConfigWorkspace>("get_config_workspace", { agent, ...hostArg(host) });
 
 export const validateConfigContent = (
   agent: string,
   key: string,
   content: string,
+  host: HostId = null,
 ) =>
-  invoke<ConfigValidation>("validate_config_content", { agent, key, content });
+  invoke<ConfigValidation>("validate_config_content", { agent, key, content, ...hostArg(host) });
 
 export const previewConfigChange = (
   agent: string,
   kind: ConfigChangeKind,
   target: string,
+  host: HostId = null,
 ) =>
-  invoke<ConfigChangePreview>("preview_config_change", { agent, kind, target });
+  invoke<ConfigChangePreview>("preview_config_change", { agent, kind, target, ...hostArg(host) });
 
 export const applyConfigChange = (
   agent: string,
   preview: ConfigChangePreview,
+  host: HostId = null,
 ) =>
   invoke<void>("apply_config_change", {
     agent,
@@ -233,6 +337,7 @@ export const applyConfigChange = (
     target: preview.target,
     expectedCurrent: preview.currentRevision,
     expectedTarget: preview.targetRevision,
+    ...hostArg(host),
   });
 
 export const setConfigGuard = (activity: ConfigActivity) =>

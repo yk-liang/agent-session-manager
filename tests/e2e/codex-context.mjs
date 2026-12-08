@@ -11,7 +11,7 @@ const dir = mkdtempSync(path.join(tmpdir(), 'asm-codex-context-'));
 const exported = path.join(dir, 'fixture.json');
 let browser;
 try {
-  const run = await promisify(execFile)('cargo', ['test', '--offline', '--locked',
+  const run = await promisify(execFile)('cargo', ['test', '-p', 'asm-core', '--offline', '--locked',
     'context_is_preserved_without_polluting_counts_titles_search_or_event_identity', '--', '--nocapture'], {
     cwd: path.resolve('src-tauri'), env: { ...process.env, ASM_CODEX_CONTEXT_EXPORT: exported }, timeout: 180000,
   });

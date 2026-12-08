@@ -16,6 +16,7 @@ const TOGGLE_REACH = 24;
 interface Props {
   collapsed: boolean;
   onToggle: () => void;
+  hostSwitcher?: ReactNode;
   agentSwitcher: ReactNode;
   page: Page;
   configAvailable: boolean;
@@ -32,7 +33,7 @@ function SidebarItem({ icon, label, ...props }: { icon: LucideIcon; label: strin
   </button>;
 }
 
-export default function Sidebar({ collapsed, onToggle, agentSwitcher, page, configAvailable, navigationDisabled, onNavigate, dataDir, children }: Props) {
+export default function Sidebar({ collapsed, onToggle, hostSwitcher, agentSwitcher, page, configAvailable, navigationDisabled, onNavigate, dataDir, children }: Props) {
   const aside = useRef<HTMLElement>(null);
   const [toggleVisible, setToggleVisible] = useState(false);
   const toggleLabel = collapsed ? "展开侧栏" : "收起侧栏";
@@ -59,6 +60,7 @@ export default function Sidebar({ collapsed, onToggle, agentSwitcher, page, conf
 
   return (
     <aside ref={aside} className="sidebar" data-collapsed={collapsed}>
+      {hostSwitcher}
       {agentSwitcher}
       <nav className="sidebar-nav" aria-label="页面">
         {PAGES.filter(item => item.page !== "config" || configAvailable).map(item => (

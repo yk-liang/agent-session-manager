@@ -84,11 +84,11 @@ export function formatSize(bytes: number): string {
 
 export function shortPath(path: string | null): string {
   if (!path) return "";
-  const usersDir = "/Users/";
-  if (path.startsWith(usersDir)) {
-    const userPath = path.slice(usersDir.length);
-    const separator = userPath.indexOf("/");
-    if (separator > 0) return "~" + userPath.slice(separator);
+  if (path.startsWith("/root/")) return "~" + path.slice("/root".length);
+  for (const usersDir of ["/Users/", "/home/"]) {
+    if (!path.startsWith(usersDir)) continue;
+    const separator = path.indexOf("/", usersDir.length);
+    if (separator > usersDir.length) return "~" + path.slice(separator);
   }
   return path;
 }

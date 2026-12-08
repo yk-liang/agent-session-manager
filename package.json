@@ -13,8 +13,9 @@
     "package:dmg": "node scripts/package-dmg.mjs",
     "docs:screenshots": "node scripts/readme-screenshots.mjs",
     "docs:hero": "node scripts/generate-readme-hero.mjs",
+    "build:remote": "node scripts/build-remote.mjs",
     "test": "node --experimental-strip-types --test tests/unit/*.test.mjs",
-    "test:rust": "cd src-tauri && cargo test --offline --locked -- --test-threads=1",
+    "test:rust": "cd src-tauri && cargo test --workspace --offline --locked -- --test-threads=1",
     "test:e2e": "node tests/run.mjs e2e",
     "test:integration": "node tests/run.mjs integration",
     "test:manual": "node tests/run.mjs manual"

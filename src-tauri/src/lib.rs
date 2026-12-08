@@ -1,21 +1,19 @@
-mod agents;
-mod session_catalog;
-mod session_watch;
+mod remote;
 mod terminal;
-mod usage;
+
+use asm_core::{
+    pricing, Backend, ChangeKind, CleanupQuery, EmptySessionTarget, EventQuery, EventSink,
+    SessionRef, SummaryQuery,
+};
+use remote::{RemoteHostStatus, RemoteHub};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
 
 pub fn run_usage_collector_if_requested() -> Option<i32> {
-    usage::collector::run_if_requested()
+    asm_core::run_usage_collector_if_requested()
 }
-
-use agents::profiles::workspace::{ChangeKind, ChangePreview, Validation, Workspace};
-use agents::profiles::{CurrentConfig, ProfileSummary};
-use agents::deletion::{EmptySessionPreview, EmptySessionTarget, Outcome, PreserveUsage, SessionDeletion};
-use agents::search::SessionRef;
-use agents::{AgentInfo, CatalogFilter, SessionDetail};
-use session_catalog::{CatalogView, SessionCatalogs, Snapshot};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use tauri::{Emitter, Manager};
 
 /// 位 0 表示有未保存的草稿，位 1 表示正在修改配置。
 #[derive(Default)]
@@ -24,6 +22,56 @@ struct ConfigEditGuard(AtomicU8);
 /// 从第一条删除前持续到全部删除结束；配置编辑的状态更新不会覆盖它。
 #[derive(Default)]
 struct DeleteGuard(AtomicBool);
+
+/// 本机与远程命令的统一路由入口：host 为 None 走本机 Backend，否则走 RemoteHub。
+struct BackendRouter {
+    local: Arc<Backend>,
+    remote: Arc<RemoteHub>,
+}
+
+impl BackendRouter {
+    async fn call(
+        &self,
+        host: Option<String>,
+        method: &'static str,
+        params: Value,
+    ) -> Result<Value, String> {
+        self.call_with_progress(host, method, params, None).await
+    }
+
+    async fn call_with_progress(
+        &self,
+        host: Option<String>,
+        method: &'static str,
+        params: Value,
+        progress: Option<tauri::ipc::Channel<usize>>,
+    ) -> Result<Value, String> {
+        let local = Arc::clone(&self.local);
+        let remote = Arc::clone(&self.remote);
+        run_backend(move || {
+            let report: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |value: Value| {
+                if let (Some(channel), Some(settled)) = (&progress, value.as_u64()) {
+                    let _ = channel.send(settled as usize);
+                }
+            });
+            match host {
+                None => local.handle(method, params, report.as_ref()),
+                Some(host) => remote.call(&host, method, params, report),
+            }
+        })
+        .await
+    }
+
+    fn set_foreground(&self, foreground: bool) {
+        self.local.set_foreground(foreground);
+        self.remote.set_foreground(foreground);
+    }
+
+    fn stop(&self) {
+        self.local.stop();
+        self.remote.shutdown();
+    }
+}
 
 fn exit_blocked(app: &tauri::AppHandle) -> bool {
     if app.state::<DeleteGuard>().0.load(Ordering::SeqCst) {
@@ -113,126 +161,29 @@ where
 }
 
 #[tauri::command]
-async fn list_agents() -> Result<Vec<AgentInfo>, String> {
-    run_backend(|| Ok(agents::list_agents())).await
-}
-
-#[tauri::command]
-async fn count_sessions(
-    agent: String,
-    include_empty: bool,
-    include_archived: bool,
-    group_editions: Option<bool>,
-) -> Result<Option<usize>, String> {
-    run_backend(move || {
-        let mut count = 0;
-        for source in agents::session_sources(&agent, group_editions.unwrap_or(false))? {
-            let filter = CatalogFilter { include_empty, include_archived: include_archived && source.supports_archived_sessions() };
-            let catalog = source.scan_catalog(filter, &|| false)?;
-            if !catalog.warnings.is_empty() { return Ok(None) }
-            count += catalog.sessions.len();
-        }
-        Ok(Some(count))
-    })
-    .await
-}
-
-#[tauri::command]
 async fn open_data_dir(agent: String) -> Result<(), String> {
     run_backend(move || {
-        let path = agents::data_directory(&agent)?;
+        let path = asm_core::data_directory(&agent)?;
         tauri_plugin_opener::open_path(path, None::<&str>)
             .map_err(|error| format!("无法打开文件管理器：{error}"))
     })
     .await
 }
 
-static EVENT_GENERATION: AtomicU64 = AtomicU64::new(0);
-static SUMMARY_GENERATION: AtomicU64 = AtomicU64::new(0);
-
-#[tauri::command]
-fn usage_sync_status(collector: tauri::State<'_, usage::collector::Desktop>) -> usage::collector::SyncStatus {
-    collector.status()
-}
-
-#[tauri::command]
-fn check_usage_now(collector: tauri::State<'_, usage::collector::Desktop>) {
-    collector.check_now();
-}
-
-#[tauri::command]
-fn recollect_usage(
-    agent: String,
-    collector: tauri::State<'_, usage::collector::Desktop>,
-) -> Result<usage::collector::SyncStatus, String> {
-    collector.recollect(agent)
-}
-
-#[tauri::command]
-async fn read_usage_summary(
-    query: usage::summary::SummaryQuery,
-    generation: u64,
-) -> Result<usage::summary::Summary, String> {
-    SUMMARY_GENERATION.fetch_max(generation, Ordering::SeqCst);
-    run_backend(move || {
-        usage::summary::read(query, &|| {
-            SUMMARY_GENERATION.load(Ordering::SeqCst) != generation
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-fn cancel_usage_summary(generation: u64) {
-    SUMMARY_GENERATION.fetch_max(generation, Ordering::SeqCst);
-}
-
-#[tauri::command]
-async fn read_request_events(
-    query: usage::events::EventQuery,
-    generation: u64,
-) -> Result<usage::events::EventPage, String> {
-    EVENT_GENERATION.fetch_max(generation, Ordering::SeqCst);
-    run_backend(move || {
-        usage::events::read(query, &|| {
-            EVENT_GENERATION.load(Ordering::SeqCst) != generation
-        })
-    })
-    .await
-}
-
-#[tauri::command]
-fn cancel_request_events(generation: u64) {
-    EVENT_GENERATION.fetch_max(generation, Ordering::SeqCst);
-}
-
-#[tauri::command]
-async fn clear_orphan_requests(
-    query: usage::events::CleanupQuery,
-    collector: tauri::State<'_, usage::collector::Desktop>,
-) -> Result<usize, String> {
-    let removed = run_backend(move || usage::events::clear_orphans(query)).await?;
-    if removed > 0 {
-        collector.ledger_changed();
-    }
-    Ok(removed)
-}
-
-#[tauri::command]
-async fn get_model_prices(
-    agent: Option<String>,
-) -> Result<usage::pricing::ModelPricesResponse, String> {
-    run_backend(move || usage::pricing::list_model_prices(agent.as_deref())).await
+/// 本机价格变化后通知前端，并让已连接的远程主机按摘要同步。
+fn announce_pricing(app: &tauri::AppHandle, revision: u64) {
+    let _ = app.emit("usage-pricing-updated", revision);
+    app.state::<BackendRouter>().remote.notify_pricing_changed();
 }
 
 #[tauri::command]
 async fn set_custom_price(
     app: tauri::AppHandle,
-    input: usage::pricing::CustomPriceInput,
-) -> Result<usage::pricing::PricingCatalogStatus, String> {
+    input: pricing::CustomPriceInput,
+) -> Result<pricing::PricingCatalogStatus, String> {
     run_backend(move || {
-        let status = usage::pricing::set_custom_price(input)?;
-        let _ = app.emit("usage-pricing-updated", status.revision);
+        let status = pricing::set_custom_price(input)?;
+        announce_pricing(&app, status.revision);
         Ok(status)
     })
     .await
@@ -242,10 +193,10 @@ async fn set_custom_price(
 async fn delete_custom_price(
     app: tauri::AppHandle,
     model: String,
-) -> Result<usage::pricing::PricingCatalogStatus, String> {
+) -> Result<pricing::PricingCatalogStatus, String> {
     run_backend(move || {
-        let status = usage::pricing::delete_custom_price(&model)?;
-        let _ = app.emit("usage-pricing-updated", status.revision);
+        let status = pricing::delete_custom_price(&model)?;
+        announce_pricing(&app, status.revision);
         Ok(status)
     })
     .await
@@ -254,10 +205,10 @@ async fn delete_custom_price(
 #[tauri::command]
 async fn refresh_reference_prices(
     app: tauri::AppHandle,
-) -> Result<usage::pricing::PricingCatalogStatus, String> {
+) -> Result<pricing::PricingCatalogStatus, String> {
     run_backend(move || {
-        let status = usage::pricing::refresh_reference_prices();
-        let _ = app.emit("usage-pricing-updated", status.revision);
+        let status = pricing::refresh_reference_prices();
+        announce_pricing(&app, status.revision);
         Ok(status)
     })
     .await
@@ -267,216 +218,9 @@ async fn refresh_reference_prices(
 async fn search_reference_prices(
     query: String,
     limit: Option<usize>,
-) -> Result<Vec<usage::pricing::ReferenceSearchItem>, String> {
-    run_backend(move || Ok(usage::pricing::search_reference_prices(&query, limit.unwrap_or(30))))
+) -> Result<Vec<pricing::ReferenceSearchItem>, String> {
+    run_backend(move || Ok(pricing::search_reference_prices(&query, limit.unwrap_or(30))))
         .await
-}
-
-#[tauri::command]
-async fn catalog(
-    state: tauri::State<'_, std::sync::Arc<SessionCatalogs>>,
-    agent: String,
-    include_empty: bool,
-    include_archived: Option<bool>,
-    generation: u64,
-    revision: Option<u64>,
-    group_editions: Option<bool>,
-) -> Result<Option<CatalogView>, String> {
-    let state = state.inner().clone();
-    run_backend(move || {
-        state.load(
-            agents::session_sources(&agent, group_editions.unwrap_or(false))?,
-            CatalogFilter {
-                include_empty,
-                include_archived: include_archived.unwrap_or(false),
-            },
-            generation,
-            revision,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-async fn cancel_catalog(
-    state: tauri::State<'_, std::sync::Arc<SessionCatalogs>>,
-    generation: u64,
-) -> Result<(), String> {
-    let state = state.inner().clone();
-    run_backend(move || {
-        state.cancel(generation);
-        Ok(())
-    }).await
-}
-
-#[tauri::command]
-async fn refine_catalog(
-    state: tauri::State<'_, std::sync::Arc<SessionCatalogs>>,
-    agent: String,
-    include_empty: bool,
-    include_archived: Option<bool>,
-    generation: u64,
-    revision: Option<u64>,
-) -> Result<Option<Snapshot>, String> {
-    let state = state.inner().clone();
-    run_backend(move || {
-        state.refine(
-            agents::find_source(&agent)?.as_ref(),
-            CatalogFilter {
-                include_empty,
-                include_archived: include_archived.unwrap_or(false),
-            },
-            generation,
-            revision,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-async fn read_tool_payload(token: String) -> Result<serde_json::Value, String> {
-    run_backend(move || agents::read_tool_payload(&token)).await
-}
-
-#[tauri::command]
-async fn watch_sessions(app: tauri::AppHandle, state: tauri::State<'_, session_watch::SessionWatcher>,
-    agent: Option<String>, generation: u64) -> Result<(), String> {
-    let watcher = state.inner().clone();
-    run_backend(move || watcher.select(agent, generation, move |signal| {
-        let _ = app.emit("session-files-changed", signal);
-    })).await
-}
-
-#[tauri::command]
-async fn search_conversations(agent: String, targets: Vec<agents::search::SessionRef>, query: String) -> Result<agents::search::SearchResult, String> {
-    let ticket = agents::search::start();
-    run_backend(move || agents::search::search(agents::find_source(&agent)?.as_ref(), &targets, &query, ticket)).await
-}
-
-#[tauri::command]
-fn cancel_conversation_search() { agents::search::cancel(); }
-
-#[tauri::command]
-async fn read_session(
-    agent: String,
-    project_dir: String,
-    session_id: String,
-    view: Option<bool>,
-) -> Result<SessionDetail, String> {
-    run_backend(move || {
-        let source = agents::find_source(&agent)?;
-        if view.unwrap_or(false) { source.read_session_view(&project_dir, &session_id) }
-        else { source.read_session(&project_dir, &session_id) }
-    }).await
-}
-
-fn apply_session_deletion(
-    agent: &str,
-    sessions: &[SessionRef],
-    progress: tauri::ipc::Channel<usize>,
-    delete: impl FnOnce(&dyn agents::AgentSource, &mut dyn PreserveUsage, &mut Outcome<'_>) -> Result<(), String>,
-) -> SessionDeletion {
-    let report = |settled| { let _ = progress.send(settled); };
-    let mut outcome = Outcome::new(sessions, &report);
-    let result = agents::find_source(agent).and_then(|source| {
-        let mut usage = usage::preserve_for_deletion(agent)?;
-        delete(source.as_ref(), &mut usage, &mut outcome)
-    });
-    if let Err(error) = result { outcome.fail_rest(&error); }
-    outcome.finish()
-}
-
-#[tauri::command]
-async fn delete_sessions(agent: String, sessions: Vec<SessionRef>, progress: tauri::ipc::Channel<usize>) -> Result<SessionDeletion, String> {
-    run_backend(move || Ok(apply_session_deletion(&agent, &sessions, progress, |source, usage, outcome| {
-        source.delete_sessions(&sessions, usage, outcome)
-    }))).await
-}
-
-#[derive(Default, serde::Serialize)]
-struct EmptySessionPreviews {
-    grouped: bool,
-    sources: std::collections::BTreeMap<&'static str, EmptySessionPreview>,
-    warnings: Vec<String>,
-}
-
-#[tauri::command]
-async fn preview_empty_sessions(agent: String) -> Result<EmptySessionPreviews, String> {
-    run_backend(move || {
-        let sources = agents::session_sources(&agent, true)?;
-        let mut previews = EmptySessionPreviews { grouped: sources.len() > 1, ..Default::default() };
-        let mut supported = false;
-        for source in sources {
-            let Some(cleanup) = source.empty_session_cleanup() else { continue; };
-            supported = true;
-            match cleanup.preview() {
-                Ok(preview) => { previews.sources.insert(source.id(), preview); }
-                Err(error) => previews.warnings.push(format!("{}：{error}", source.display_name())),
-            }
-        }
-        if !supported { return Err("该 Agent 暂不支持清理空会话".into()); }
-        Ok(previews)
-    }).await
-}
-
-#[tauri::command]
-async fn delete_empty_sessions(
-    agent: String,
-    targets: Vec<EmptySessionTarget>,
-    progress: tauri::ipc::Channel<usize>,
-) -> Result<SessionDeletion, String> {
-    run_backend(move || {
-        let sessions: Vec<_> = targets.iter().map(|target| target.session.clone()).collect();
-        Ok(apply_session_deletion(&agent, &sessions, progress, |source, usage, outcome| {
-            source.empty_session_cleanup().ok_or("该 Agent 暂不支持清理空会话")?.delete(&targets, usage, outcome)
-        }))
-    }).await
-}
-
-#[tauri::command]
-async fn set_session_archived(
-    agent: String,
-    project_dir: String,
-    session_id: String,
-    archived: bool,
-) -> Result<ArchiveOutcome, String> {
-    run_backend(move || {
-        let source = agents::find_source(&agent)?;
-        if agent == "codex" {
-            let before = agents::codex::archive_snapshot()?.into_iter().map(|change| (change.session, change.archived))
-                .collect::<std::collections::HashMap<_, _>>();
-            let result = source.set_session_archived(&project_dir, &session_id, archived);
-            let changed = agents::codex::archive_snapshot()?.into_iter()
-                .filter(|change| before.get(&change.session) == Some(&!change.archived)).collect();
-            return Ok(ArchiveOutcome { changed, error: result.err() });
-        }
-        source.set_session_archived(&project_dir, &session_id, archived)?;
-        Ok(ArchiveOutcome { changed: vec![agents::ArchiveChange {
-            session: agents::search::SessionRef { project_dir, session_id },
-            archived,
-        }], error: None })
-    })
-    .await
-}
-
-#[derive(serde::Serialize)]
-struct ArchiveOutcome {
-    changed: Vec<agents::ArchiveChange>,
-    error: Option<String>,
-}
-
-#[tauri::command]
-async fn resume_command(
-    agent: String,
-    session_id: String,
-    fork: Option<bool>,
-) -> Result<Option<String>, String> {
-    run_backend(move || {
-        Ok(agents::find_source(&agent)
-            .ok()
-            .and_then(|source| source.resume_command(&session_id, fork.unwrap_or(false))))
-    })
-    .await
 }
 
 #[tauri::command]
@@ -487,99 +231,223 @@ async fn terminal_options(app: tauri::AppHandle) -> Result<terminal::TerminalOpt
 #[tauri::command]
 async fn resume_in_terminal(
     app: tauri::AppHandle,
+    router: tauri::State<'_, BackendRouter>,
     agent: String,
     session_id: String,
     cwd: Option<String>,
     fork: Option<bool>,
     terminal: Option<terminal::Terminal>,
+    host: Option<String>,
 ) -> Result<terminal::Terminal, String> {
-    let command = run_backend(move || {
-        let source = agents::find_source(&agent)?;
-        source
-            .resume_command(&session_id, fork.unwrap_or(false))
-            .ok_or_else(|| "该 Agent 不支持恢复会话".to_string())
-    }).await?;
+    let command = match router
+        .call(
+            host.clone(),
+            "resume_command",
+            json!({ "agent": agent, "sessionId": session_id, "fork": fork }),
+        )
+        .await?
+    {
+        Value::String(command) => command,
+        _ => return Err("该 Agent 不支持恢复会话".into()),
+    };
+    let (command, cwd) = match host {
+        Some(host) => (remote::ssh::resume_command(&host, &command, cwd.as_deref()), None),
+        None => (command, cwd),
+    };
     terminal::launch(app, terminal.unwrap_or_default(), command, cwd).await
 }
 
 #[tauri::command]
-async fn get_current_config(agent: String) -> Result<CurrentConfig, String> {
-    run_backend(move || agents::profiles::get_current_config(&agent)).await
+async fn list_ssh_hosts(router: tauri::State<'_, BackendRouter>) -> Result<Vec<String>, String> {
+    let remote = Arc::clone(&router.remote);
+    run_backend(move || remote.ssh_hosts()).await
 }
 
 #[tauri::command]
-async fn list_profiles(agent: String) -> Result<Vec<ProfileSummary>, String> {
-    run_backend(move || agents::profiles::list_profiles(&agent)).await
+fn remote_host_statuses(router: tauri::State<'_, BackendRouter>) -> Vec<RemoteHostStatus> {
+    router.remote.statuses()
 }
 
 #[tauri::command]
-async fn save_profile(
-    agent: String,
-    name: String,
-    expected_revision: String,
-) -> Result<ProfileSummary, String> {
-    run_backend(move || agents::profiles::save_profile(&agent, name, &expected_revision)).await
+fn connect_remote_host(router: tauri::State<'_, BackendRouter>, host: String) {
+    router.remote.connect(&host);
 }
 
 #[tauri::command]
-async fn get_config_workspace(agent: String) -> Result<Workspace, String> {
-    run_backend(move || agents::profiles::workspace::get_workspace(&agent)).await
-}
-
-#[tauri::command]
-async fn validate_config_content(
-    agent: String,
-    key: String,
-    content: String,
-) -> Result<Validation, String> {
-    run_backend(move || agents::profiles::workspace::validate_content(&agent, &key, &content)).await
-}
-
-#[tauri::command]
-async fn preview_config_change(
-    agent: String,
-    kind: ChangeKind,
-    target: String,
-) -> Result<ChangePreview, String> {
-    run_backend(move || agents::profiles::workspace::preview_change(&agent, kind, &target)).await
-}
-
-#[tauri::command]
-async fn apply_config_change(
-    agent: String,
-    kind: ChangeKind,
-    target: String,
-    expected_current: String,
-    expected_target: String,
-) -> Result<(), String> {
+async fn disconnect_remote_host(router: tauri::State<'_, BackendRouter>, host: String) -> Result<(), String> {
+    let remote = Arc::clone(&router.remote);
     run_backend(move || {
-        agents::profiles::workspace::apply_change(
-            &agent,
-            kind,
-            &target,
-            &expected_current,
-            &expected_target,
+        remote.disconnect(&host);
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn login_remote_host(
+    app: tauri::AppHandle,
+    router: tauri::State<'_, BackendRouter>,
+    host: String,
+    terminal: Option<terminal::Terminal>,
+) -> Result<terminal::Terminal, String> {
+    let command = remote::ssh::login_command(&host)?;
+    let used = terminal::launch(app, terminal.unwrap_or_default(), command, None).await?;
+    router.remote.wait_login(&host);
+    Ok(used)
+}
+
+#[tauri::command]
+fn cancel_remote_login(router: tauri::State<'_, BackendRouter>, host: String) {
+    router.remote.cancel_login(&host);
+}
+
+macro_rules! routed_commands {
+    ($(
+        $name:ident ( $($key:literal => $arg:ident : $ty:ty),* $(,)? )
+    );* $(;)?) => {
+        $(
+            #[tauri::command]
+            async fn $name(
+                router: tauri::State<'_, BackendRouter>,
+                $($arg: $ty,)*
+                host: Option<String>,
+            ) -> Result<Value, String> {
+                router
+                    .call(host, stringify!($name), json!({ $($key: $arg),* }))
+                    .await
+            }
+        )*
+    };
+}
+
+routed_commands! {
+    list_agents();
+    count_sessions(
+        "agent" => agent: String,
+        "includeEmpty" => include_empty: bool,
+        "includeArchived" => include_archived: bool,
+        "groupEditions" => group_editions: Option<bool>,
+    );
+    catalog(
+        "agent" => agent: String,
+        "includeEmpty" => include_empty: bool,
+        "includeArchived" => include_archived: Option<bool>,
+        "generation" => generation: u64,
+        "revision" => revision: Option<u64>,
+        "groupEditions" => group_editions: Option<bool>,
+    );
+    cancel_catalog("generation" => generation: u64);
+    refine_catalog(
+        "agent" => agent: String,
+        "includeEmpty" => include_empty: bool,
+        "includeArchived" => include_archived: Option<bool>,
+        "generation" => generation: u64,
+        "revision" => revision: Option<u64>,
+    );
+    read_tool_payload("token" => token: String);
+    watch_sessions("agent" => agent: Option<String>, "generation" => generation: u64);
+    search_conversations(
+        "agent" => agent: String,
+        "targets" => targets: Vec<SessionRef>,
+        "query" => query: String,
+        "generation" => generation: u64,
+    );
+    cancel_conversation_search("generation" => generation: u64);
+    read_session(
+        "agent" => agent: String,
+        "projectDir" => project_dir: String,
+        "sessionId" => session_id: String,
+        "view" => view: Option<bool>,
+    );
+    preview_empty_sessions("agent" => agent: String);
+    set_session_archived(
+        "agent" => agent: String,
+        "projectDir" => project_dir: String,
+        "sessionId" => session_id: String,
+        "archived" => archived: bool,
+    );
+    resume_command(
+        "agent" => agent: String,
+        "sessionId" => session_id: String,
+        "fork" => fork: Option<bool>,
+    );
+    usage_sync_status();
+    check_usage_now();
+    recollect_usage("agent" => agent: String);
+    read_usage_summary("query" => query: SummaryQuery, "generation" => generation: u64);
+    cancel_usage_summary("generation" => generation: u64);
+    read_request_events("query" => query: EventQuery, "generation" => generation: u64);
+    cancel_request_events("generation" => generation: u64);
+    clear_orphan_requests("query" => query: CleanupQuery);
+    get_model_prices("agent" => agent: Option<String>);
+    get_current_config("agent" => agent: String);
+    list_profiles("agent" => agent: String);
+    save_profile(
+        "agent" => agent: String,
+        "name" => name: String,
+        "expectedRevision" => expected_revision: String,
+    );
+    delete_profile("agent" => agent: String, "name" => name: String);
+    update_config_file(
+        "agent" => agent: String,
+        "key" => key: String,
+        "content" => content: String,
+        "expectedRevision" => expected_revision: String,
+    );
+    get_config_workspace("agent" => agent: String);
+    validate_config_content(
+        "agent" => agent: String,
+        "key" => key: String,
+        "content" => content: String,
+    );
+    preview_config_change(
+        "agent" => agent: String,
+        "kind" => kind: ChangeKind,
+        "target" => target: String,
+    );
+    apply_config_change(
+        "agent" => agent: String,
+        "kind" => kind: ChangeKind,
+        "target" => target: String,
+        "expectedCurrent" => expected_current: String,
+        "expectedTarget" => expected_target: String,
+    );
+}
+
+#[tauri::command]
+async fn delete_sessions(
+    router: tauri::State<'_, BackendRouter>,
+    agent: String,
+    sessions: Vec<SessionRef>,
+    progress: tauri::ipc::Channel<usize>,
+    host: Option<String>,
+) -> Result<Value, String> {
+    router
+        .call_with_progress(
+            host,
+            "delete_sessions",
+            json!({ "agent": agent, "sessions": sessions }),
+            Some(progress),
         )
-    })
-    .await
+        .await
 }
 
 #[tauri::command]
-async fn delete_profile(agent: String, name: String) -> Result<(), String> {
-    run_backend(move || agents::profiles::delete_profile(&agent, name)).await
-}
-
-#[tauri::command]
-async fn update_config_file(
+async fn delete_empty_sessions(
+    router: tauri::State<'_, BackendRouter>,
     agent: String,
-    key: String,
-    content: String,
-    expected_revision: String,
-) -> Result<(), String> {
-    run_backend(move || {
-        agents::profiles::workspace::update_file(&agent, &key, &content, &expected_revision)
-    })
-    .await
+    targets: Vec<EmptySessionTarget>,
+    progress: tauri::ipc::Channel<usize>,
+    host: Option<String>,
+) -> Result<Value, String> {
+    router
+        .call_with_progress(
+            host,
+            "delete_empty_sessions",
+            json!({ "agent": agent, "targets": targets }),
+            Some(progress),
+        )
+        .await
 }
 
 #[cfg(test)]
@@ -613,32 +481,34 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ConfigEditGuard::default())
         .manage(DeleteGuard::default())
-        .manage(session_watch::SessionWatcher::default())
-        .manage(std::sync::Arc::new(SessionCatalogs::default()))
         .setup(|app| {
             #[cfg(target_os = "macos")]
             {
                 install_app_menu(app.handle())?;
                 tauri::async_runtime::spawn_blocking(terminal::cleanup);
             }
-            let sync_app = app.handle().clone();
-            app.manage(usage::collector::Desktop::start(move |status| {
-                let _ = sync_app.emit("usage-sync-status", status);
-            }));
+            let emit_app = app.handle().clone();
+            let emit: EventSink = Arc::new(move |event, payload| {
+                let _ = emit_app.emit(event, payload);
+            });
+            let backend = Arc::new(Backend::new(Arc::clone(&emit)));
+            let resource_dir = app.path().resource_dir().ok();
+            let remote = RemoteHub::new(resource_dir, emit).map_err(std::io::Error::other)?;
+            let pricing_app = app.handle().clone();
+            app.manage(BackendRouter { local: backend, remote });
             tauri::async_runtime::spawn_blocking(|| {
-                if usage::service::ensure_login_service().is_err() {
+                if asm_core::ensure_login_service().is_err() {
                     eprintln!("Could not register the background usage collector.");
                 }
             });
             tauri::async_runtime::spawn_blocking(|| {
-                if agents::profiles::recover_pending_config_transactions().is_err() {
+                if asm_core::recover_pending_config_transactions().is_err() {
                     eprintln!("Configuration recovery failed; open the configuration workspace to inspect the conflict");
                 }
             });
-            let pricing_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Some(status) = usage::pricing::refresh_if_stale() {
-                    let _ = pricing_app.emit("usage-pricing-updated", status.revision);
+                if let Some(status) = pricing::refresh_if_stale() {
+                    announce_pricing(&pricing_app, status.revision);
                 }
             });
             Ok(())
@@ -657,8 +527,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Focused(focused) = event {
-                if *focused { usage::service::check_login_service(); }
-                window.state::<session_watch::SessionWatcher>().set_foreground(*focused);
+                if *focused {
+                    asm_core::check_login_service();
+                }
+                window.state::<BackendRouter>().set_foreground(*focused);
                 let _ = window.emit("session-window-focus", focused);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -678,11 +550,18 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .invoke_handler(tauri::generate_handler![
-            refine_catalog, cancel_catalog, read_tool_payload,
+            refine_catalog,
+            cancel_catalog,
+            read_tool_payload,
             list_agents,
             open_data_dir,
             catalog,
-            usage_sync_status, check_usage_now, recollect_usage, read_usage_summary, cancel_usage_summary, count_sessions,
+            usage_sync_status,
+            check_usage_now,
+            recollect_usage,
+            read_usage_summary,
+            cancel_usage_summary,
+            count_sessions,
             read_request_events,
             cancel_request_events,
             clear_orphan_requests,
@@ -702,6 +581,12 @@ pub fn run() {
             resume_command,
             resume_in_terminal,
             terminal_options,
+            list_ssh_hosts,
+            disconnect_remote_host,
+            remote_host_statuses,
+            connect_remote_host,
+            login_remote_host,
+            cancel_remote_login,
             get_current_config,
             list_profiles,
             save_profile,
@@ -719,7 +604,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<usage::collector::Desktop>().stop();
+                app.state::<BackendRouter>().stop();
             }
             // 外部退出请求也要遵守与窗口和菜单相同的保护。
             if let tauri::RunEvent::ExitRequested { api, .. } = event {

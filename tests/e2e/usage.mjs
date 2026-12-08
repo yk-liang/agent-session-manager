@@ -16,7 +16,7 @@ const privateDir = mkdtempSync(path.join(tmpdir(), 'asm-usage-fixture-'));
 const exported = path.join(privateDir, 'usage.json');
 let browser;
 try {
- const run = await promisify(execFile)('cargo', ['test', '--offline', '--locked', 'export_usage_summary_fixture_if_requested', '--', '--nocapture'], { cwd: path.resolve('src-tauri'), env: { ...process.env, ASM_USAGE_SUMMARY_EXPORT: exported }, timeout: 180000 });
+ const run = await promisify(execFile)('cargo', ['test', '-p', 'asm-core', '--offline', '--locked', 'export_usage_summary_fixture_if_requested', '--', '--nocapture'], { cwd: path.resolve('src-tauri'), env: { ...process.env, ASM_USAGE_SUMMARY_EXPORT: exported }, timeout: 180000 });
  assert.match(run.stdout, /1 passed/);
  const fixture = JSON.parse(readFileSync(exported, 'utf8'));
  browser = engine === 'webkit' ? await webkit.launch({ headless: true }) : await chromium.launch({ channel: 'chrome', headless: true });

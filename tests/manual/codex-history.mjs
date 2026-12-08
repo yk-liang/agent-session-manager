@@ -13,7 +13,7 @@ const exported = path.join(privateDir, "detail.json");
 
 let browser;
 try {
-  const run = await promisify(execFile)("cargo", ["test", "--offline", "--locked", "real_paginated_history_is_unique_and_complete_if_present", "--", "--nocapture"], {
+  const run = await promisify(execFile)("cargo", ["test", "-p", "asm-core", "--offline", "--locked", "real_paginated_history_is_unique_and_complete_if_present", "--", "--nocapture"], {
     cwd: path.resolve("src-tauri"), env: { ...process.env, ASM_TEST_CODEX_EXPORT: exported }, timeout: 180000,
   });
   console.log((run.stdout + run.stderr).split("\n").filter((line) => /test result:|Codex merged history:/.test(line)).join("\n"));

@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
-import type { AgentInfo, CatalogFilter, ConversationSearchHit, SessionDeleteFailure, SessionMeta } from "../types";
+import type { AgentInfo, CatalogFilter, ConversationSearchHit, HostId, SessionDeleteFailure, SessionMeta } from "../types";
 import { ChevronRight } from "lucide-react";
 import UiIcon from "./UiIcon";
 import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionForkLabel, sessionKey, shortPath } from "../utils";
@@ -18,6 +18,7 @@ import { Checkbox, CheckboxField } from "./Checkbox";
 const HIT_ROLES: Record<ConversationSearchHit["role"], string> = { user: "用户", assistant: "助手", agent: "智能体" };
 
 interface Props {
+  host: HostId;
   scopeKey: string;
   rows: SessionListRow[];
   expanded: ReadonlySet<string>;
@@ -62,6 +63,7 @@ interface Props {
 }
 
 export default function SessionList({
+  host,
   scopeKey,
   rows,
   expanded,
@@ -109,7 +111,7 @@ export default function SessionList({
     ? [...checkedSessionKeys].filter(key => deletableKeys.has(key)).length : 0;
   const allSelected = selectedCount > 0 && selectedCount === deletableKeys.size;
   const scroll = useRef<HTMLDivElement>(null);
-  const getItemKey = useCallback((index: number) => `${agent?.id}:${rows[index].key}`, [agent?.id, rows]);
+  const getItemKey = useCallback((index: number) => `${host ?? ""}:${agent?.id}:${rows[index].key}`, [host, agent?.id, rows]);
   const list = useVirtualizer({ count: rows.length, getScrollElement: () => scroll.current,
     getItemKey, estimateSize: () => 76, gap: 6, paddingStart: 8, paddingEnd: 8, overscan: 5,
     useAnimationFrameWithResizeObserver: true });
@@ -304,7 +306,7 @@ export default function SessionList({
                       <button type="button" className="session-card-open" aria-description={forkLabel} onClick={() => onSelect(s)} disabled={disabled}>
                         {body}
                       </button>
-                      {rowAgent && <SessionActions agent={rowAgent} session={s} onRequestDelete={onRequestDelete}
+                      {rowAgent && <SessionActions host={host} agent={rowAgent} session={s} onRequestDelete={onRequestDelete}
                         onToggleArchive={onToggleArchive} toast={toast} compact disabled={disabled} />}
                     </>
                   )}

@@ -4,6 +4,7 @@ import Segmented from "../../components/Segmented";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle, RotateCw } from "lucide-react";
 import * as api from "../../api";
+import type { HostId } from "../../types";
 import type { PriceStatusFilter } from "../../uiPreferences";
 import type { ModelPriceRow, ModelPricesResponse, ResolvedPrice } from "../types";
 import { CNY_PER_USD, formatCount, formatDateTime } from "../format";
@@ -17,6 +18,7 @@ import PriceEditor, { customModelKey } from "./PriceEditor";
 import UiIcon from "../../components/UiIcon";
 
 interface Props {
+  host: HostId;
   active: boolean;
   agent: string;
   revision: string;
@@ -45,6 +47,7 @@ function formatPriceUpdateTime(ms: number | null): string {
 const emptyModels: ModelPriceRow[] = [];
 
 export default memo(function ModelPrices({
+  host,
   active,
   agent,
   revision,
@@ -52,8 +55,8 @@ export default memo(function ModelPrices({
   onStatusFilterChange,
   onPricingChanged,
 }: Props) {
-  const [snapshot, setSnapshot] = useState<{ agent: string; data: ModelPricesResponse } | null>(null);
-  const data = snapshot?.agent === agent ? snapshot.data : null;
+  const [snapshot, setSnapshot] = useState<{ host: HostId; agent: string; data: ModelPricesResponse } | null>(null);
+  const data = snapshot?.host === host && snapshot?.agent === agent ? snapshot.data : null;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -63,7 +66,7 @@ export default memo(function ModelPrices({
   const [deleting, setDeleting] = useState<ModelPriceRow | null>(null);
   const loadSequence = useRef(0);
   const priceRequest = useRef<string | null>(null);
-  const requestKey = `${agent}:${revision}`;
+  const requestKey = `${JSON.stringify(host)}:${agent}:${revision}`;
 
   const load = useCallback(async () => {
     priceRequest.current = requestKey;
@@ -71,15 +74,15 @@ export default memo(function ModelPrices({
     setLoading(true);
     setError("");
     try {
-      const response = await api.getModelPrices(agent);
+      const response = await api.getModelPrices(agent, host);
       if (seq !== loadSequence.current) return;
-      setSnapshot({ agent, data: response });
+      setSnapshot({ host, agent, data: response });
     } catch (err) {
       if (seq === loadSequence.current) setError(String(err));
     } finally {
       if (seq === loadSequence.current) setLoading(false);
     }
-  }, [agent, requestKey]);
+  }, [host, agent, requestKey]);
 
   useEffect(() => () => {
     ++loadSequence.current;
@@ -152,7 +155,7 @@ export default memo(function ModelPrices({
   const priceSaved = (revision: number) => {
     closeEditor();
     setActionError("");
-    onPricingChanged(revision);
+    if (host === null) onPricingChanged(revision);
   };
 
   const confirmDelete = async () => {
@@ -162,7 +165,7 @@ export default memo(function ModelPrices({
     setActionError("");
     try {
       const status = await api.deleteCustomPrice(customModelKey(target));
-      onPricingChanged(status.revision);
+      if (host === null) onPricingChanged(status.revision);
     } catch (err) {
       setActionError(`无法删除自定义价格：${String(err)}`);
     }
@@ -180,12 +183,14 @@ export default memo(function ModelPrices({
           `无法更新 ${failed.map(source => source.name).join("、")} 的参考价。已下载的参考价仍可使用。`,
         );
       }
-      if (status.revision > (data?.catalog.revision ?? 0)) {
-        onPricingChanged(status.revision);
-      } else {
-        setSnapshot(current => current && status.revision >= current.data.catalog.revision
-          ? { ...current, data: { ...current.data, catalog: status } }
-          : current);
+      if (host === null) {
+        if (status.revision > (data?.catalog.revision ?? 0)) {
+          onPricingChanged(status.revision);
+        } else {
+          setSnapshot(current => current && status.revision >= current.data.catalog.revision
+            ? { ...current, data: { ...current.data, catalog: status } }
+            : current);
+        }
       }
     } catch (err) {
       setActionError(`无法更新参考价：${String(err)}`);

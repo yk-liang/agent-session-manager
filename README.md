@@ -47,6 +47,7 @@ Apple has not notarized the release. If macOS blocks the first launch, verify th
 - Codex execution sessions appear alongside ordinary sessions. Subagent sessions nest under their parent. Click the child-session count on a card to expand them. Deleting a session also deletes its descendants. A subagent’s inherited context starts collapsed.
 - Deleting a Codex, OpenCode, or Antigravity CLI session is permanent. Antigravity deletion requires `agy conversations clean` and only applies to sessions in its managed directory. Other deletable sessions go to the Trash.
 - The app syncs usage while it is open. The first sync may take a few minutes. Synced usage remains available after a session is deleted.
+- To work with sessions on a Linux server, give it a `Host` alias in `~/.ssh/config`, then turn it on under **远程主机 (Remote hosts)** in **设置… (Settings)**. A host switcher appears at the top of the sidebar. While the server is reachable, sessions, configuration, and usage work as they do locally; nothing from the server is stored on your Mac. On the first connection the app uploads a small helper to `~/.cache/com.liangyukun.agent-session-manager/` on the server. If the server needs a password or host-key confirmation, click **在终端中登录 (Log in in Terminal)** and log in once; the app then reuses that SSH connection. Remote costs use the model prices set on your Mac. Resuming a remote session opens `ssh` in your terminal.
 
 ## Help and development
 

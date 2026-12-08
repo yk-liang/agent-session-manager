@@ -11,7 +11,7 @@ const dir = mkdtempSync(path.join(tmpdir(), 'asm-empty-path-'));
 const exported = path.join(dir, 'catalogs.json');
 let browser;
 try {
-  const run = await promisify(execFile)('cargo', ['test', '--offline', '--locked',
+  const run = await promisify(execFile)('cargo', ['test', '-p', 'asm-core', '--offline', '--locked',
     'empty_sessions_keep_authoritative_project_path_when_toggled', '--', '--nocapture'], {
     cwd: path.resolve('src-tauri'), env: { ...process.env, ASM_EMPTY_PATH_EXPORT: exported }, timeout: 180000,
   });

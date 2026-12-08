@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
+import type { HostId } from "../types";
+import { unwrapHostEvent } from "../useRemoteHosts";
 import { dateKey } from "./range";
 import type { UsageSummary, UsageSummaryQuery, UsageSyncState } from "./types";
 
@@ -35,7 +37,7 @@ export function useUsageDate() {
   return now;
 }
 
-export function useUsageSync() {
+export function useUsageSync(host: HostId, connectionId: number) {
   const [syncStatus, setSyncStatus] = useState<UsageSyncState | null>(null);
   const [connectionFailed, setConnectionFailed] = useState(false);
   const [pricingRevision, setPricingRevision] = useState(0);
@@ -57,16 +59,20 @@ export function useUsageSync() {
     const readStatus = async (repeat: boolean) => {
       if (!active) return;
       try {
-        update(await api.usageSyncStatus());
+        update(await api.usageSyncStatus(host));
       } catch {
         if (active) setConnectionFailed(true);
       }
       if (active && repeat) poll = setTimeout(() => void readStatus(true), 5000);
     };
 
-    const status = listen<UsageSyncState>("usage-sync-status", ({ payload }) => update(payload));
-    const pricing = listen<number>("usage-pricing-updated", ({ payload }) => {
-      if (active) onPricingChanged(payload);
+    const status = listen<unknown>("usage-sync-status", ({ payload: raw }) => {
+      const { host: eventHost, payload } = unwrapHostEvent<UsageSyncState>(raw);
+      if (eventHost === host) update(payload);
+    });
+    const pricing = listen<unknown>("usage-pricing-updated", ({ payload: raw }) => {
+      const { host: eventHost, payload } = unwrapHostEvent<number>(raw);
+      if (active && eventHost === host) onPricingChanged(payload);
     }).catch(() => null);
     void status.then(() => readStatus(false), () => readStatus(true));
 
@@ -76,13 +82,13 @@ export function useUsageSync() {
       void status.then(unlisten => unlisten()).catch(() => {});
       void pricing.then(unlisten => unlisten?.()).catch(() => {});
     };
-  }, [onPricingChanged, updateStatus]);
+  }, [host, connectionId, onPricingChanged, updateStatus]);
 
   const checkUsage = () => {
-    void api.checkUsageNow().catch(() => setConnectionFailed(true));
+    void api.checkUsageNow(host).catch(() => setConnectionFailed(true));
   };
   const recollectUsage = (agent: string) => {
-    void api.recollectUsage(agent).then(updateStatus, () => setConnectionFailed(true));
+    void api.recollectUsage(agent, host).then(updateStatus, () => setConnectionFailed(true));
   };
   return {
     syncStatus, syncUnavailable: connectionFailed || syncStatus?.unavailable === true,
@@ -90,20 +96,27 @@ export function useUsageSync() {
   };
 }
 
-export function useUsageSummary(query: UsageSummaryQuery, eventsRevision: number, pricingRevision: number) {
+export function useUsageSummary(
+  host: HostId,
+  query: UsageSummaryQuery,
+  eventsRevision: number,
+  pricingRevision: number,
+  connectionId: number,
+) {
   const [summaryRequest, setSummaryRequest] = useState<{ key: string; loading: boolean; error?: string }>();
   const [queryRetry, setQueryRetry] = useState(0);
   const queryKey = JSON.stringify(query);
-  const summary = summaries.get(queryKey) ?? null;
-  const queryLoading = summaryRequest?.key !== queryKey || summaryRequest.loading;
-  const queryError = summaryRequest?.key === queryKey ? summaryRequest.error : undefined;
+  const cacheKey = JSON.stringify([host, queryKey]);
+  const summary = summaries.get(cacheKey) ?? null;
+  const queryLoading = summaryRequest?.key !== cacheKey || summaryRequest.loading;
+  const queryError = summaryRequest?.key === cacheKey ? summaryRequest.error : undefined;
 
   useEffect(() => {
     let disposed = false;
-    setSummaryRequest({ key: queryKey, loading: true });
+    setSummaryRequest({ key: cacheKey, loading: true });
     const generation = api.nextSummaryGeneration();
     void api
-      .readUsageSummary(JSON.parse(queryKey) as UsageSummaryQuery, generation)
+      .readUsageSummary(JSON.parse(queryKey) as UsageSummaryQuery, generation, host)
       .then(value => {
         if (disposed) return;
         const normalized = {
@@ -113,20 +126,20 @@ export function useUsageSummary(query: UsageSummaryQuery, eventsRevision: number
             date: row.bucketStart == null ? row.date : dateKey(new Date(row.bucketStart)),
           })),
         };
-        summaries.set(queryKey, normalized);
+        summaries.set(cacheKey, normalized);
         while (summaries.size > 8) summaries.delete(summaries.keys().next().value!);
-        setSummaryRequest({ key: queryKey, loading: false });
+        setSummaryRequest({ key: cacheKey, loading: false });
       })
       .catch(error => {
         if (!disposed) {
-          setSummaryRequest({ key: queryKey, loading: false, error: String(error) });
+          setSummaryRequest({ key: cacheKey, loading: false, error: String(error) });
         }
       });
     return () => {
       disposed = true;
-      void api.cancelUsageSummary().catch(() => {});
+      void api.cancelUsageSummary(host).catch(() => {});
     };
-  }, [queryKey, eventsRevision, pricingRevision, queryRetry]);
+  }, [host, queryKey, cacheKey, eventsRevision, pricingRevision, queryRetry, connectionId]);
 
   return { summary, queryLoading, queryError, retrySummary: () => setQueryRetry(value => value + 1) };
 }

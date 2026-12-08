@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 const dir = mkdtempSync(path.join(tmpdir(), 'asm-agent-context-'));
 let browser;
 try {
-  const result = await promisify(execFile)('cargo', ['test', '--offline', '--locked',
+  const result = await promisify(execFile)('cargo', ['test', '-p', 'asm-core', '--offline', '--locked',
     'context_visibility_', '--', '--test-threads=1'], {
     cwd: path.resolve('src-tauri'), env: { ...process.env, ASM_AGENT_CONTEXT_EXPORT: dir }, timeout: 180000,
   });
