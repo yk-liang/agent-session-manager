@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, type MouseEvent } from "react";
-import { ArrowDown, ChevronDown } from "lucide-react";
+import { ArrowDown, ChevronDown, GitBranch } from "lucide-react";
 import CopyButton from "./CopyButton";
 import { CheckboxField } from "./Checkbox";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -87,6 +87,26 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const inheritedOpen = reading.expanded.get(INHERITED_OPEN) ?? false;
   const boundaryLabel = sessionForkLabel(meta) ?? "分叉点";
+  // 切换后定位到分叉线：展开时它下移到视口约三分之一处，露出分叉前的最后几条消息；收起后回到正文顶部。
+  const forkJump = useRef<{ offset?: number } | null>(null);
+  const toggleInherited = useCallback((row?: HTMLElement | null) => {
+    const viewport = bodyRef.current;
+    const open = reading.expanded.get(INHERITED_OPEN) ?? false;
+    forkJump.current = open || !viewport ? {} : {
+      offset: Math.max(
+        row ? row.getBoundingClientRect().top - viewport.getBoundingClientRect().top : 0,
+        viewport.clientHeight / 3,
+      ),
+    };
+    reading.expanded.set(INHERITED_OPEN, !open);
+    rerender();
+  }, [reading]);
+  const toggleInheritedFromDetail = ({ currentTarget }: MouseEvent<HTMLElement>) => {
+    toggleInherited(currentTarget.parentElement);
+  };
+  const toggleInheritedFromOutline = useCallback(() => {
+    toggleInherited();
+  }, [toggleInherited]);
   const fork = useMemo(() => {
     if (!inherited) return;
     const time = detail.events.find((event, index) => index >= inherited && event.timestamp)?.timestamp;
@@ -94,8 +114,11 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
       at: inherited - 0.5,
       label: boundaryLabel,
       title: time && `${boundaryLabel} · ${formatMessageTimestamp(time)}`,
+      open: inheritedOpen,
+      inheritedMessages: content.inheritedMessages,
+      onToggle: toggleInheritedFromOutline,
     };
-  }, [detail.events, inherited, boundaryLabel]);
+  }, [detail.events, inherited, boundaryLabel, inheritedOpen, content.inheritedMessages, toggleInheritedFromOutline]);
   const items = useMemo((): ListItem[] => {
     const own = segments.own.map(row => ({ key: row.index, row }));
     if (!fork) return own;
@@ -110,22 +133,12 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
     estimateSize: () => 120, overscan: 5, getItemKey: itemKey, gap: 8, useAnimationFrameWithResizeObserver: true });
   const { position, jumpTo, jumpToBottom } = useConversationScroll(key, entries, heads, virtual, bodyRef, contentRef);
   const outline = useSessionOutline(entries, key, position, jumpTo, fork);
-  // 切换后定位到分叉线：展开时它下移到视口约三分之一处，露出分叉前的最后几条消息；收起后回到正文顶部。
-  const forkJump = useRef<{ offset?: number } | null>(null);
-  const toggleInherited = ({ currentTarget }: MouseEvent<HTMLElement>) => {
-    const viewport = bodyRef.current, row = currentTarget.parentElement;
-    forkJump.current = inheritedOpen || !viewport || !row ? {} : {
-      offset: Math.max(row.getBoundingClientRect().top - viewport.getBoundingClientRect().top, viewport.clientHeight / 3),
-    };
-    reading.expanded.set(INHERITED_OPEN, !inheritedOpen);
-    rerender();
-  };
   useLayoutEffect(() => {
     const options = forkJump.current;
     if (!options || !fork) return;
     forkJump.current = null;
     jumpTo(fork.at, options);
-  }, [fork, jumpTo]);
+  }, [fork, inheritedOpen, jumpTo]);
   const markdownAnchor = useRef<number | null>(null);
   const changeMarkdown = (enabled: boolean) => {
     const offset = virtual.scrollOffset ?? 0;
@@ -204,10 +217,19 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
                 const item = items[row.index];
                 const placement = { "data-index": row.index, ref: virtual.measureElement, style: { transform: `translateY(${row.start}px)` } };
                 if (!item.row) {
+                  const actionLabel = inheritedOpen ? "收起共同历史" : `展开共同历史（${content.inheritedMessages} 条消息）`;
                   return <div {...placement} tabIndex={-1} title={fork?.title} className="event-group fork-line" id={`ev-${item.key}`} key={row.key}>
-                    <button type="button" className="btn-sm" aria-expanded={inheritedOpen} onClick={toggleInherited}>
-                      {boundaryLabel} · {inheritedOpen ? "收起共同历史" : `展开共同历史（${content.inheritedMessages} 条消息）`}
-                      <UiIcon icon={ChevronDown} size={14} className="fork-chevron" />
+                    <button type="button" className="btn-sm" aria-expanded={inheritedOpen}
+                      aria-label={`${boundaryLabel}：${actionLabel}`} onClick={toggleInheritedFromDetail}>
+                      <span className="fork-kind">
+                        <UiIcon icon={GitBranch} size={12} />
+                        {boundaryLabel}
+                      </span>
+                      <span className="fork-divider" aria-hidden="true" />
+                      <span className="fork-action">
+                        {inheritedOpen ? "收起共同历史" : <>展开共同历史 <span className="fork-count">{content.inheritedMessages} 条</span></>}
+                        <UiIcon icon={ChevronDown} size={14} className="fork-chevron" />
+                      </span>
                     </button>
                   </div>;
                 }

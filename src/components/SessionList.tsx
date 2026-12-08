@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, type CSSProperties } from "react";
 import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import type { AgentInfo, CatalogFilter, ConversationSearchHit, SessionDeleteFailure, SessionMeta } from "../types";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, GitBranch } from "lucide-react";
 import UiIcon from "./UiIcon";
 import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionForkLabel, sessionKey, shortPath } from "../utils";
 import type { SessionListRow } from "../sessionTree";
@@ -279,7 +279,10 @@ export default function SessionList({
                   {childCount} 个子会话
                   {hidesSelection && <span className="session-children-dot" aria-hidden="true" />}
                 </button>}
-                {forkLabel && <span className="status-tag session-fork-label">{forkLabel}</span>}
+                {forkLabel && <span className="status-tag session-fork-label">
+                  <UiIcon icon={GitBranch} size={12} />
+                  {forkLabel}
+                </span>}
                 {pathButton && <div className="session-path-slot">{pathButton}</div>}
               </div>
             ) : null;

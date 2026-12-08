@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowDown, ArrowUp, ListTree, PanelRightClose, PanelRightOpen, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, GitBranch, ListTree, PanelRightClose, PanelRightOpen, X } from "lucide-react";
 import UiIcon from "./UiIcon";
 import useDismiss from "./useDismiss";
 
 type Entry = { idx: number; text: string };
-/** 子会话的分叉点：`at` 位于继承事件与子会话事件之间，导览在这里画分叉线。 */
-type Fork = { at: number; label: string; title?: string };
+/** 子会话的分叉点：`at` 位于继承事件与子会话事件之间，导览在这里画分叉线并控制共同历史展开。 */
+type Fork = {
+  at: number;
+  label: string;
+  title?: string;
+  open: boolean;
+  inheritedMessages: number;
+  onToggle: () => void;
+};
 
 function outlineSnippet(text: string) {
   const line = text.replace(/\s+/g, " ").trim();
@@ -73,11 +80,24 @@ export function useSessionOutline(
         </button>
       </li>;
     });
-    if (fork) list.splice(ownStart, 0, <li key="fork" className="toc-fork">
-      <button type="button" title={fork.title} aria-label={`跳到 ${fork.label}`} onClick={() => jump(fork.at)}>
-        <span>{fork.label}</span>
-      </button>
-    </li>);
+    if (fork) {
+      const actionLabel = fork.open ? "收起共同历史" : `展开共同历史（${fork.inheritedMessages} 条消息）`;
+      const tooltip = [fork.title, actionLabel].filter(Boolean).join("\n");
+      list.splice(ownStart, 0, <li key="fork" className="toc-fork">
+        <button type="button" title={tooltip} aria-expanded={fork.open}
+          aria-label={`${fork.label}：${actionLabel}`} onClick={fork.onToggle}>
+          <span className="fork-kind">
+            <UiIcon icon={GitBranch} size={12} />
+            {fork.label}
+          </span>
+          <span className="fork-divider" aria-hidden="true" />
+          <span className="fork-action">
+            {fork.open ? "收起" : "展开"}
+            <UiIcon icon={ChevronDown} size={12} className="fork-chevron" />
+          </span>
+        </button>
+      </li>);
+    }
     return list;
   }, [active, current, entries, fork, jump, ownStart, snippets]);
   const onKeyDown = (event: KeyboardEvent) => {

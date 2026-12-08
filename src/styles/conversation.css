@@ -163,21 +163,48 @@
   gap: 8px;
 }
 
-/* 子会话的分叉线：虚线中间的按钮显示或收起分叉前继承的父会话内容。 */
+/* 子会话的分叉线：虚线中间的分段胶囊按钮显示或收起分叉前继承的父会话内容。 */
 .virtual-events > .event-group.fork-line { flex-direction: row; align-items: center; gap: 10px; }
 .fork-line::before,
 .fork-line::after { content: ""; flex: 1; border-top: 1px dashed var(--border-raised); }
 .fork-line > button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding: 4px 10px 4px 11px;
   border-color: var(--border-raised);
   border-radius: var(--radius-pill);
   background: var(--bg-panel);
   color: var(--text-dim);
+  white-space: nowrap;
 }
 .fork-line > button:hover:not(:disabled) { color: var(--text); }
-.fork-line > button[aria-expanded="true"] .fork-chevron { transform: rotate(180deg); }
+.fork-line > button[aria-expanded="true"] .fork-chevron,
+.toc-fork > button[aria-expanded="true"] .fork-chevron { transform: rotate(180deg); }
+.fork-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: color-mix(in srgb, var(--text-dim) 65%, var(--info));
+  font-weight: 500;
+}
+.fork-divider {
+  width: 1px;
+  height: 12px;
+  background: var(--border-raised);
+  flex: none;
+}
+.fork-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fork-count {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.fork-chevron { transition: transform 0.14s ease; }
 
 .content-action {
   display: inline-flex;
@@ -200,6 +227,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .event-group.flash { animation: none; }
+  .fork-chevron { transition: none; }
 }
 
 @container (max-width: 560px) {
@@ -511,22 +539,36 @@
 .toc-item.inherited[aria-current] .toc-node { border-color: var(--text-dim); background: var(--text-dim); box-shadow: none; }
 .toc-item.inherited[aria-current] .toc-text { color: var(--text); }
 
-.toc-fork > button {
+.toc-fork {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 0;
-  padding: 6px 4px;
-  border: 0;
+  gap: 6px;
+  padding: 4px 2px;
   background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 11px;
 }
-.toc-fork > button::before,
-.toc-fork > button::after { content: ""; flex: 1; border-top: 1px dashed var(--border-raised); }
-.toc-fork > button:hover:not(:disabled) { color: var(--text); }
+.toc-fork::before,
+.toc-fork::after { content: ""; flex: 1; min-width: 6px; border-top: 1px dashed var(--border-raised); }
+.toc-fork > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  max-width: 100%;
+  min-height: 0;
+  padding: 2px 7px 2px 8px;
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.toc-fork > button:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.toc-fork .fork-kind { gap: 4px; }
+.toc-fork .fork-divider { height: 10px; }
+.toc-fork .fork-action { gap: 3px; }
 
 .toc-footer {
   display: flex;
@@ -555,7 +597,8 @@
   .toc[data-collapsed="true"] .toc-heading { justify-content: center; }
   .toc[data-collapsed="true"] .toc-item { padding-inline: 0; justify-content: center; }
   .toc[data-collapsed="true"] .toc-list::before { left: 50%; }
-  .toc[data-collapsed="true"] .toc-fork span { display: none; }
+  .toc[data-collapsed="true"] .toc-fork { gap: 0; padding: 6px 4px; }
+  .toc[data-collapsed="true"] .toc-fork > button { display: none; }
 }
 
 @container (max-width: 560px) {

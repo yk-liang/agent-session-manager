@@ -436,6 +436,10 @@
 
 .session-card:has(.session-card-selection) .session-card-path { padding-inline-start: 34px; }
 .session-fork-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 5px 6px;
   --tone-fg: color-mix(in srgb, var(--text-dim) 70%, var(--info));
   --tone-border: var(--border-raised);
 }
