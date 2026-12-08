@@ -6,6 +6,9 @@ body,
   height: 100%;
 }
 
+/* 没有容器能接住的滚轮手势由窗口锁定，惯性不会漂到光标新经过的窗格。仅异步滚动生效，wheel 监听须保持 passive。 */
+html { overscroll-behavior: contain; }
+
 body {
   background: var(--bg);
   color: var(--text);
