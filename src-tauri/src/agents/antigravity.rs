@@ -22,7 +22,7 @@ use std::{
 };
 use summaries::Index;
 
-const SUMMARY_CACHE_KIND: &str = "antigravity-v4";
+const SUMMARY_CACHE_KIND: &str = "antigravity-v5";
 const CLI_DATA_ROOT: &str = ".gemini/antigravity-cli";
 
 const DEFAULT_ROOTS: [&str; 6] = [
@@ -177,6 +177,9 @@ fn root_sessions(root: &Path, warnings: &mut Vec<String>, cancelled: &dyn Fn() -
     let lineage = Lineage::new(sessions.iter().map(|meta| node(meta, &index)));
     for meta in &mut sessions {
         meta.subagent = lineage.subagent(&meta.session_id);
+        if meta.subagent.is_some() {
+            meta.fork = None;
+        }
     }
     Ok(sessions)
 }
@@ -281,6 +284,9 @@ impl AgentSource for AntigravitySource {
                 Ok(mut next) => {
                     summaries::apply(&mut next.meta, &path, &index);
                     next.meta.subagent = ancestry(root, &index, &next.meta);
+                    if next.meta.subagent.is_some() {
+                        next.meta.fork = None;
+                    }
                     if next.meta.project_dir == project_dir
                         && detail.as_ref().is_none_or(|old| prefer(&next.meta, &old.meta))
                     {
@@ -309,7 +315,7 @@ impl AgentSource for AntigravitySource {
         {
             return Err("会话来源已变化，请刷新后重试".into());
         }
-        Ok(detail.events)
+        Ok(detail.events.split_off(detail.inherited))
     }
     fn delete_policy(&self) -> DeletePolicy {
         let root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, &conversation_dirs()));

@@ -15,7 +15,31 @@ pub(super) struct Summary {
     pub(super) child: bool,
 }
 
-pub(super) type Index = HashMap<String, Summary>;
+#[derive(Default)]
+pub(super) struct Index {
+    summaries: HashMap<String, Summary>,
+    /// `conversation_parents` 记录侧问（Side Question）的父会话，不并入子智能体树。
+    fork_parents: HashMap<String, String>,
+}
+
+impl Index {
+    pub(super) fn get(&self, id: &str) -> Option<&Summary> {
+        self.summaries.get(id)
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &Summary)> {
+        self.summaries.iter()
+    }
+
+    pub(super) fn fork_parent(&self, id: &str) -> Option<&str> {
+        self.fork_parents.get(id).map(String::as_str)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.summaries.is_empty() && self.fork_parents.is_empty()
+    }
+}
 
 pub(super) fn path(root: &Path) -> PathBuf {
     if root.ends_with("conversations") {
@@ -28,7 +52,7 @@ pub(super) fn path(root: &Path) -> PathBuf {
 
 pub(super) fn read(path: &Path) -> Result<Index, String> {
     if path.metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound) {
-        return Ok(HashMap::new());
+        return Ok(Index::default());
     }
     sqlite_snapshot(path, |connection| {
         let schema = connection.prepare("SELECT * FROM conversation_summaries LIMIT 0")?;
@@ -52,7 +76,27 @@ pub(super) fn read(path: &Path) -> Result<Index, String> {
             let child = parent_id.is_some() || row.get(5)?;
             Ok((row.get(0)?, Summary { title: row.get(1)?, cwd, modified, parent_id, child }))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let summaries = rows.collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let has_fork_parents: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_parents')",
+            [],
+            |row| row.get(0),
+        )?;
+        let fork_parents = if has_fork_parents {
+            let mut stmt = connection.prepare(
+                "SELECT conversation_id, nullif(trim(parent_id), '') FROM conversation_parents",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?;
+            rows.filter_map(|row| match row {
+                Ok((id, Some(parent))) if parent != id => Some(Ok((id, parent))),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?
+        } else {
+            HashMap::new()
+        };
+        Ok(Index { summaries, fork_parents })
     }).map_err(|error| format!("无法读取 Antigravity 会话索引 {}：{error}", path.display()))
 }
 
@@ -67,6 +111,11 @@ pub(super) fn apply(meta: &mut SessionMeta, path: &Path, index: &Index) {
                 meta.cwd = Some(cwd.clone());
                 meta.project_dir = escape_path_id(cwd);
             }
+        }
+    }
+    if let Some(fork) = meta.fork.as_mut() {
+        if fork.parent_id.is_none() {
+            fork.parent_id = index.fork_parent(&meta.session_id).map(str::to_owned);
         }
     }
     if meta.last_ts.is_none() {

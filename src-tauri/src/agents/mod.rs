@@ -70,6 +70,8 @@ pub struct SessionMeta {
     pub entrypoint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<codex::ThreadMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<Fork>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent: Option<Subagent>,
     pub first_ts: Option<String>,
@@ -119,6 +121,23 @@ impl SessionMeta {
             .and_then(|thread| thread.empty)
             .unwrap_or(self.real_user_count == 0 && (self.subagent.is_none() || self.assistant_count == 0))
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForkKind {
+    Branch,
+    SideChat,
+    SideQuestion,
+}
+
+/// 分叉或侧聊等派生会话元数据；子智能体单独由 `subagent` 树表示。
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fork {
+    pub kind: ForkKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

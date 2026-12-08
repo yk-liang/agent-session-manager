@@ -500,7 +500,7 @@ mod tests {
                 detail.meta.assistant_text_count,
                 session.assistant_text_count
             );
-            assert_eq!(source.search_events(session).unwrap(), detail.events);
+            assert_eq!(source.search_events(session).unwrap(), detail.events[detail.inherited..]);
             user_texts += session.real_user_count;
             assistant_texts += session.assistant_text_count;
             tool_calls += detail

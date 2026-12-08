@@ -1,5 +1,5 @@
 use super::{history::Page, sqlite_home};
-use crate::agents::{lineage::{Lineage, Node}, SessionLocation, SessionMeta};
+use crate::agents::{lineage::{Lineage, Node}, Fork, ForkKind, SessionLocation, SessionMeta};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -197,6 +197,16 @@ impl Relations {
             .find(|&id| id != meta.session_id && super::valid_thread_id(id))
             .map(str::to_owned);
         thread.side_chat = meta.subagent.is_none() && pages.iter().any(|page| page.header.attached_thread);
+        meta.fork = if meta.subagent.is_some() {
+            None
+        } else if thread.side_chat {
+            Some(Fork { kind: ForkKind::SideChat, parent_id: thread.forked_from_id.clone() })
+        } else {
+            thread.forked_from_id.as_ref().map(|parent_id| Fork {
+                kind: ForkKind::Branch,
+                parent_id: Some(parent_id.clone()),
+            })
+        };
         if meta.subagent.is_some() {
             thread.can_resume = false;
         }

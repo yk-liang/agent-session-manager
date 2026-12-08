@@ -3,7 +3,7 @@ import { useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 import type { AgentInfo, CatalogFilter, ConversationSearchHit, SessionDeleteFailure, SessionMeta } from "../types";
 import { ChevronRight, GitBranch } from "lucide-react";
 import UiIcon from "./UiIcon";
-import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionForkLabel, sessionKey, shortPath } from "../utils";
+import { displaySessionId, formatSize, formatLocalDateTime, isEmptySession, relativeTime, sessionForkLabel, sessionForkParentId, sessionKey, shortPath } from "../utils";
 import type { SessionListRow } from "../sessionTree";
 import { QODER_CN } from "../sessionSources";
 import ModelLabel from "./ModelLabel";
@@ -223,7 +223,8 @@ export default function SessionList({
             const hidePath = hiddenPathSessionKeys?.has(key) ?? false;
             const displayPath = displayRoots?.get(key) ?? s.cwd;
             const copyPath = s.cwd ?? displayPath;
-            const sourceHint = forkLabel && s.codex?.forkedFromId ? `源会话 ${s.codex.forkedFromId}` : undefined;
+            const forkParentId = sessionForkParentId(s);
+            const sourceHint = forkLabel && forkParentId ? `源会话 ${forkParentId}` : undefined;
             const cardTitle = [hidePath && s.cwd, sourceHint].filter(Boolean).join("\n") || undefined;
             const orphan = !!s.subagent?.orphan;
             const cardClass = `session-card${selectedSessionKey === key ? " active" : ""}${isEmpty ? " empty" : ""}${s.archived ? " archived" : ""}${orphan ? " orphan" : ""}${depth ? " child" : ""}`;

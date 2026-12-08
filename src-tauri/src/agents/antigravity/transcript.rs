@@ -5,7 +5,7 @@ use super::{
     steps::{self, Content},
     storage::{self, MODEL_RESPONSE, USER_PROMPT},
 };
-use crate::agents::{context, escape_path_id, ms_to_iso, SessionDetail, SessionMeta};
+use crate::agents::{context, escape_path_id, ms_to_iso, Fork, ForkKind, SessionDetail, SessionMeta};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashMap}, path::Path};
 
@@ -42,22 +42,28 @@ fn generations(
     Ok(generations)
 }
 
+fn first_text(blocks: &[Value]) -> Option<&str> {
+    blocks
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .find_map(|block| block["text"].as_str())
+}
+
 fn count_message(meta: &mut SessionMeta, kind: i64, blocks: &[Value]) {
-    let first_text = blocks.iter().filter(|block| block["type"] == "text")
-        .find_map(|block| block["text"].as_str());
+    let text = first_text(blocks);
     match kind {
         USER_PROMPT => {
             meta.user_count += 1;
-            if first_text.is_some() || blocks.iter().any(context::is_attachment) {
+            if text.is_some() || blocks.iter().any(context::is_attachment) {
                 meta.real_user_count += 1;
                 if meta.title.is_none() {
-                    meta.title = first_text.map(|text| text.chars().take(160).collect());
+                    meta.title = text.map(|text| text.chars().take(160).collect());
                 }
             }
         }
         MODEL_RESPONSE => {
             meta.assistant_count += 1;
-            meta.assistant_text_count += u32::from(first_text.is_some());
+            meta.assistant_text_count += u32::from(text.is_some());
         }
         _ => {}
     }
@@ -69,6 +75,15 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
         let wal = crate::agents::scanning::sqlite_wal_path(path);
         let size = storage::database_size(connection)?;
         let (storage::Trajectory { cwd, created, parent, role }, _) = storage::trajectory(connection)?;
+        let trajectory_type = storage::trajectory_type(connection)?;
+        let fork_source = storage::fork_source(connection, session_id)?;
+        let is_subagent = parent.is_some() || role.is_some();
+        let is_side_question = trajectory_type == Some(storage::SIDE_QUESTION_TRAJECTORY);
+        let fork_step = fork_source.as_ref().map(|source| source.fork_step);
+        let fork = (!is_subagent && (is_side_question || fork_source.is_some())).then(|| Fork {
+            kind: if is_side_question { ForkKind::SideQuestion } else { ForkKind::Branch },
+            parent_id: fork_source.map(|source| source.parent_id),
+        });
         // agy 以 `<会话>/<名称>` 为会话内的后台任务寻址，子智能体在智能体树中的路径沿用这一形式。
         let address = parent.zip(role.as_ref())
             .map_or_else(|| session_id.to_owned(), |(parent, role)| format!("{parent}/{role}"));
@@ -83,6 +98,7 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
             git_branch: None,
             entrypoint: Some(if is_cli(path) { "cli" } else { "antigravity" }.into()),
             codex: None,
+            fork,
             subagent: None,
             first_ts: created.and_then(ms_to_iso),
             last_ts: None,
@@ -119,6 +135,10 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
         let mut current_model = None;
         let mut latest_model_index = None;
         let mut last_time = None;
+        let mut inherited = 0usize;
+        let mut inherited_title: Option<String> = None;
+        let mut inherited_first_ts: Option<i64> = None;
+        let mut own_first_ts: Option<i64> = None;
         if let Some(storage::StepColumns { status, error }) = schema.steps {
             let [tool, error_step, checkpoint, notice] = steps::DETAIL_TYPES;
             let mut stmt = connection.prepare(&format!(
@@ -158,21 +178,33 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
                         continue;
                     }
                 };
+                let is_inherited = fork_step.is_some_and(|step| index <= step);
                 model.remember(&mut names);
                 if let Some(model) = generation.get(&index).or_else(|| model.is_recorded().then_some(&model)) {
                     current_model = Some(model.resolve(None, &names).0);
                     latest_model_index = Some(index);
                 }
                 last_time = last_time.max(finished.or(started));
-                if meta.first_ts.is_none() {
-                    meta.first_ts = started.and_then(ms_to_iso);
+                if let Some(time) = started {
+                    if is_inherited {
+                        inherited_first_ts.get_or_insert(time);
+                    } else {
+                        own_first_ts.get_or_insert(time);
+                    }
                 }
                 meta.has_transcript |= steps::is_notice(kind);
                 let id = format!("{session_id}:{index}");
                 let timestamp = started.and_then(ms_to_iso);
+                let before = detail_events.len();
                 match content {
                     Some(Content::Message(blocks)) => {
-                        count_message(&mut meta, kind, &blocks);
+                        if is_inherited {
+                            if kind == USER_PROMPT && inherited_title.is_none() {
+                                inherited_title = first_text(&blocks).map(|text| text.chars().take(160).collect());
+                            }
+                        } else {
+                            count_message(&mut meta, kind, &blocks);
+                        }
                         meta.has_transcript |= !blocks.is_empty();
                         if events && !blocks.is_empty() {
                             let role = if kind == MODEL_RESPONSE { "assistant" } else { "user" };
@@ -190,20 +222,30 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
                             "agent":{"kind":kind,"from":from,"to":address},
                             "message":{"content":content}}));
                     }
-                    Some(Content::Context { kind, label, text }) => {
+                    Some(Content::Context { kind, label, summary, text }) => {
+                        let mut ctx = json!({"kind":kind,"label":label});
+                        if let Some(summary) = summary {
+                            ctx["summary"] = json!(summary);
+                        }
                         detail_events.push(json!({"uuid":id,"type":"context","timestamp":timestamp,
-                            "context":{"kind":kind,"label":label},
-                            "message":{"role":"system","content":text}}));
+                            "context":ctx,"message":{"role":"system","content":text}}));
                     }
                     Some(Content::System(text)) => {
                         detail_events.push(json!({"uuid":id,"type":"system","timestamp":timestamp,"content":text}));
                     }
-                    None => count_message(&mut meta, kind, &[]),
+                    None if !is_inherited => count_message(&mut meta, kind, &[]),
+                    None => {}
+                }
+                if is_inherited && detail_events.len() > before {
+                    inherited = detail_events.len();
                 }
             }
         }
+        if meta.first_ts.is_none() {
+            meta.first_ts = own_first_ts.or(inherited_first_ts).and_then(ms_to_iso);
+        }
         meta.last_ts = last_time.and_then(ms_to_iso);
-        meta.title = meta.title.or(role);
+        meta.title = meta.title.or(role).or(inherited_title);
         if let Some((index, model)) = generation.last_key_value() {
             if latest_model_index.is_none_or(|latest| *index > latest) {
                 current_model = Some(model.resolve(None, &names).0);
@@ -211,13 +253,14 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
         }
         meta.model = current_model.filter(|name| name != "unknown");
         crate::agents::tool_ops::describe_tools(&mut detail_events, super::tools::describe);
-        Ok(SessionDetail { meta, events: detail_events, inherited: 0, warnings })
+        Ok(SessionDetail { meta, events: detail_events, inherited, warnings })
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::AgentSource;
     use rusqlite::Connection;
     use std::fs;
 
@@ -310,5 +353,243 @@ mod tests {
 
         assert_eq!(during_wal.meta.size_bytes, Some(checkpointed_len));
         assert_eq!(after_checkpoint.meta.size_bytes, Some(checkpointed_len));
+    }
+
+    fn varint_field(number: u64, value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        for mut n in [number << 3, value] {
+            while n >= 0x80 {
+                out.push(n as u8 | 0x80);
+                n >>= 7;
+            }
+            out.push(n as u8);
+        }
+        out
+    }
+
+    fn prompt_payload(text: &str) -> Vec<u8> {
+        field(19, &field(2, text.as_bytes()))
+    }
+
+    fn response_payload(text: &str) -> Vec<u8> {
+        field(20, &field(1, text.as_bytes()))
+    }
+
+    fn notice_payload(kind: &str, text: &str) -> Vec<u8> {
+        field(114, &[field(1, text.as_bytes()), field(3, kind.as_bytes())].concat())
+    }
+
+    fn parent_ref(parent_id: &str, fork_step: u64) -> Vec<u8> {
+        [varint_field(2, fork_step), field(6, parent_id.as_bytes())].concat()
+    }
+
+    #[test]
+    fn side_question_splits_inherited_history_and_uses_own_prompt_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("side-1.db");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);",
+            )
+            .unwrap();
+        connection
+            .execute("INSERT INTO trajectory_meta VALUES ('t-side', 'side-1', 22, 1)", [])
+            .unwrap();
+        // 先保留祖先与直接父会话引用，再追加同会话内重试引用；应取最后一条跨会话记录。
+        connection.execute("INSERT INTO parent_references VALUES (0, ?1)", [parent_ref("grand", 0)]).unwrap();
+        connection.execute("INSERT INTO parent_references VALUES (1, ?1)", [parent_ref("parent-1", 1)]).unwrap();
+        connection.execute("INSERT INTO parent_references VALUES (2, ?1)", [parent_ref("side-1", 4)]).unwrap();
+        for (idx, kind, payload) in [
+            (0, USER_PROMPT, prompt_payload("父会话首个提问")),
+            (1, MODEL_RESPONSE, response_payload("父会话回答")),
+            (2, 101, notice_payload("side_question_boundary", "Above is the conversation history from the parent conversation.")),
+            (3, USER_PROMPT, prompt_payload("侧问自己的问题")),
+            (4, MODEL_RESPONSE, response_payload("侧问的回答")),
+        ] {
+            connection
+                .execute("INSERT INTO steps VALUES (?1, ?2, X'', ?3)", rusqlite::params![idx, kind, payload])
+                .unwrap();
+        }
+
+        let summary = read(&path, false).unwrap();
+        assert_eq!(summary.meta.fork, Some(Fork { kind: ForkKind::SideQuestion, parent_id: Some("parent-1".into()) }));
+        assert_eq!(summary.meta.title.as_deref(), Some("侧问自己的问题"));
+        assert_eq!((summary.meta.real_user_count, summary.meta.assistant_text_count), (1, 1));
+
+        let detail = read(&path, true).unwrap();
+        assert_eq!(detail.inherited, 2);
+        assert_eq!(detail.events.len(), 5);
+        assert_eq!(detail.events[2]["type"], "context");
+        assert_eq!(detail.events[2]["context"]["kind"], "side_question_boundary");
+        assert_eq!(detail.events[2]["context"]["label"], "side question 边界说明");
+        assert_eq!(detail.events[3]["message"]["content"][0]["text"], "侧问自己的问题");
+    }
+
+    #[test]
+    fn fork_branch_marks_branch_and_self_retry_stays_plain_session() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. 普通跨会话 fork（trajectory_type = 4 + parent_references + fork_notice）
+        let branch_path = dir.path().join("branch-1.db");
+        let connection = Connection::open(&branch_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);",
+            )
+            .unwrap();
+        connection
+            .execute("INSERT INTO trajectory_meta VALUES ('t-br', 'branch-1', 4, 1)", [])
+            .unwrap();
+        connection
+            .execute("INSERT INTO parent_references VALUES (0, ?1)", [parent_ref("parent-1", 1)])
+            .unwrap();
+        for (idx, kind, payload) in [
+            (0, USER_PROMPT, prompt_payload("父会话原提问")),
+            (1, MODEL_RESPONSE, response_payload("父会话原回答")),
+            (2, 101, notice_payload("fork_notice", "<fork_notice>\nThis conversation was branched.")),
+            (3, USER_PROMPT, prompt_payload("分支新增提问")),
+            (4, MODEL_RESPONSE, response_payload("分支新增回答")),
+        ] {
+            connection
+                .execute("INSERT INTO steps VALUES (?1, ?2, X'', ?3)", rusqlite::params![idx, kind, payload])
+                .unwrap();
+        }
+        let branch = read(&branch_path, true).unwrap();
+        assert_eq!(branch.meta.fork, Some(Fork { kind: ForkKind::Branch, parent_id: Some("parent-1".into()) }));
+        assert_eq!(branch.inherited, 2);
+        assert_eq!((branch.meta.real_user_count, branch.meta.assistant_text_count), (1, 1));
+        assert_eq!(branch.events[2]["context"]["kind"], "fork_notice");
+        assert_eq!(branch.events[2]["context"]["label"], "branch 分叉说明");
+
+        // 2. 同会话原地重试（parent_references 指向自身）：不应误判为分支。
+        let retry_path = dir.path().join("main-1.db");
+        let connection = Connection::open(&retry_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);",
+            )
+            .unwrap();
+        connection
+            .execute("INSERT INTO trajectory_meta VALUES ('t-main', 'main-1', 4, 1)", [])
+            .unwrap();
+        connection
+            .execute("INSERT INTO parent_references VALUES (0, ?1)", [parent_ref("main-1", 1)])
+            .unwrap();
+        for (idx, kind, payload) in [
+            (0, USER_PROMPT, prompt_payload("主会话提问 1")),
+            (1, MODEL_RESPONSE, response_payload("主会话回答 1")),
+            (2, USER_PROMPT, prompt_payload("主会话提问 2")),
+        ] {
+            connection
+                .execute("INSERT INTO steps VALUES (?1, ?2, X'', ?3)", rusqlite::params![idx, kind, payload])
+                .unwrap();
+        }
+        let retry = read(&retry_path, true).unwrap();
+        assert_eq!(retry.meta.fork, None);
+        assert_eq!(retry.inherited, 0);
+        assert_eq!(retry.meta.real_user_count, 2);
+    }
+
+    #[test]
+    fn subagent_does_not_get_fork_label_and_search_skips_inherited_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let conv = dir.path().join("conversations");
+        fs::create_dir_all(&conv).unwrap();
+
+        // conversation_summaries.db 含 conversation_parents 兜底表，但只把 subagent 挂进父子树。
+        let summary_db = Connection::open(dir.path().join(super::super::summaries::DATABASE)).unwrap();
+        summary_db
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, last_modified_time TEXT, parent_conversation_id TEXT, nesting_depth INTEGER);
+                 CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);",
+            )
+            .unwrap();
+        summary_db
+            .execute(
+                "INSERT INTO conversation_summaries VALUES ('sub-1', '子任务', '[]', '', 'root-1', 1)",
+                [],
+            )
+            .unwrap();
+        summary_db
+            .execute("INSERT INTO conversation_parents VALUES ('sq-1', 'root-1')", [])
+            .unwrap();
+
+        let sub_path = conv.join("sub-1.db");
+        let sub_con = Connection::open(&sub_path).unwrap();
+        sub_con
+            .execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);",
+            )
+            .unwrap();
+        sub_con.execute("INSERT INTO trajectory_meta VALUES ('t-sub', 'sub-1', 4, 1)", []).unwrap();
+        sub_con.execute("INSERT INTO parent_references VALUES (0, ?1)", [parent_ref("root-1", 0)]).unwrap();
+        sub_con.execute("INSERT INTO steps VALUES (0, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload("继承内容")]).unwrap();
+        sub_con.execute("INSERT INTO steps VALUES (1, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload("子任务内容")]).unwrap();
+
+        let sq_path = conv.join("sq-1.db");
+        let sq_con = Connection::open(&sq_path).unwrap();
+        sq_con
+            .execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);",
+            )
+            .unwrap();
+        sq_con.execute("INSERT INTO trajectory_meta VALUES ('t-sq', 'sq-1', 22, 1)", []).unwrap();
+        // 故意不写 parent_references，验证 conversation_parents 兜底提供 parent_id。
+        sq_con.execute("INSERT INTO steps VALUES (0, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload("侧问提问")]).unwrap();
+
+        let catalog = super::super::catalog_in(&[conv.clone()], true, &|| false).unwrap();
+        let sub = catalog.sessions.iter().find(|s| s.session_id == "sub-1").unwrap();
+        assert!(sub.subagent.is_some());
+        assert_eq!(sub.fork, None);
+
+        let sq = catalog.sessions.iter().find(|s| s.session_id == "sq-1").unwrap();
+        assert!(sq.subagent.is_none());
+        assert_eq!(sq.fork, Some(Fork { kind: ForkKind::SideQuestion, parent_id: Some("root-1".into()) }));
+
+        // search_events 跳过 inherited 区间。
+        let searched = super::super::AntigravitySource.search_events(sub).unwrap();
+        assert_eq!(searched.len(), 1);
+        assert_eq!(searched[0]["message"]["content"][0]["text"], "子任务内容");
+    }
+
+    #[test]
+    #[ignore = "需要本机已有 Antigravity 会话"]
+    fn real_antigravity_forks_and_side_questions() {
+        let source = super::super::AntigravitySource;
+        let catalog = source.catalog(true).unwrap();
+        assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+        for session in &catalog.sessions {
+            assert!(!(session.fork.is_some() && session.subagent.is_some()), "{}", session.session_id);
+            if session.fork.is_some() || session.subagent.is_some() {
+                let detail = source.read_session(&session.project_dir, &session.session_id).unwrap();
+                assert!(detail.warnings.is_empty(), "{}: {:?}", session.session_id, detail.warnings);
+                assert_eq!(detail.meta.fork, session.fork);
+                assert_eq!(detail.meta.subagent, session.subagent);
+                let first_own = detail.events.get(detail.inherited)
+                    .and_then(|event| event["context"]["kind"].as_str().or_else(|| event["type"].as_str()));
+                println!(
+                    "id={} fork={:?} subagent={} inherited={}/{} own_user={} own_asst={} first_own={:?}",
+                    &session.session_id[..8.min(session.session_id.len())],
+                    session.fork,
+                    session.subagent.is_some(),
+                    detail.inherited,
+                    detail.events.len(),
+                    session.real_user_count,
+                    session.assistant_text_count,
+                    first_own,
+                );
+            }
+        }
     }
 }

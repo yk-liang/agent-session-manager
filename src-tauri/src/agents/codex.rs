@@ -735,6 +735,7 @@ fn to_meta(p: &ParsedRollout, thread_name: Option<&String>) -> SessionMeta {
         git_branch: p.git_branch.clone(),
         entrypoint: None,
         codex: Some(p.thread.meta.clone()),
+        fork: None,
         subagent: None,
         first_ts: p.first_ts.clone(),
         last_ts: p.last_ts.clone(),

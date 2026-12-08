@@ -15,7 +15,7 @@ pub(super) enum Content {
     Message(Vec<Value>),
     /// 其他会话发来的消息；派生子智能体时父会话发出的首条消息是任务。
     Agent { kind: &'static str, from: String, text: Option<String> },
-    Context { kind: &'static str, label: &'static str, text: String },
+    Context { kind: &'static str, label: &'static str, summary: Option<&'static str>, text: String },
     System(String),
 }
 
@@ -40,6 +40,7 @@ pub(super) fn decode(
         CHECKPOINT => Content::Context {
             kind: "compaction",
             label: "压缩摘要",
+            summary: None,
             text: payload.message(30)?.text(5).unwrap_or("已记录会话检查点").into(),
         },
         SYSTEM_NOTICE => notice(&payload.message(114)?)?,
@@ -48,21 +49,36 @@ pub(super) fn decode(
 }
 
 fn notice(notice: &Message<'_>) -> std::io::Result<Content> {
-    if notice.text(3) != Some("agent_message") {
-        return Ok(Content::Context {
+    match notice.text(3) {
+        Some("agent_message") => {
+            let message = notice.message(4)?;
+            let spawned = message.message(12).and_then(|source| source.message(1)).and_then(|source| source.message(3))
+                .is_ok_and(|call| call.text(2) == Some("invoke_subagent"));
+            Ok(Content::Agent {
+                kind: if spawned { "task" } else { "message" },
+                from: message.text(3).unwrap_or_default().into(),
+                text: message.text(4).map(str::to_owned),
+            })
+        }
+        Some("side_question_boundary") => Ok(Content::Context {
+            kind: "side_question_boundary",
+            label: "side question 边界说明",
+            summary: Some("共同历史到此结束"),
+            text: notice.text(1).unwrap_or("共同历史到此结束").into(),
+        }),
+        Some("fork_notice") => Ok(Content::Context {
+            kind: "fork_notice",
+            label: "branch 分叉说明",
+            summary: Some("共同历史到此结束"),
+            text: notice.text(1).unwrap_or("共同历史到此结束").into(),
+        }),
+        _ => Ok(Content::Context {
             kind: "runtime",
             label: "系统记录",
+            summary: None,
             text: notice.text(1).unwrap_or("收到系统通知").into(),
-        });
+        }),
     }
-    let message = notice.message(4)?;
-    let spawned = message.message(12).and_then(|source| source.message(1)).and_then(|source| source.message(3))
-        .is_ok_and(|call| call.text(2) == Some("invoke_subagent"));
-    Ok(Content::Agent {
-        kind: if spawned { "task" } else { "message" },
-        from: message.text(3).unwrap_or_default().into(),
-        text: message.text(4).map(str::to_owned),
-    })
 }
 
 fn prompt(prompt: &Message<'_>, detail: bool) -> std::io::Result<Vec<Value>> {

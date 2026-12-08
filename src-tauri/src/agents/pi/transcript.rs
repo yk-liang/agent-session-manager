@@ -56,6 +56,7 @@ pub(super) fn parse(path: &Path, project_dir: &str, collect_events: bool, parent
         git_branch: None,
         entrypoint: None,
         codex: None,
+        fork: None,
         subagent: None,
         last_ts: first_ts.clone(),
         first_ts,

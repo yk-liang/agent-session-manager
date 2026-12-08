@@ -823,6 +823,7 @@ fn build_meta(
         git_branch: None,
         entrypoint: None,
         codex: None,
+        fork: None,
         subagent: None,
         first_ts: row.created_ms.and_then(ms_to_iso),
         last_ts: row.updated_ms.or(row.created_ms).and_then(ms_to_iso),

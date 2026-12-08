@@ -28,6 +28,11 @@ export interface CodexThread {
   empty?: boolean;
 }
 
+export interface SessionFork {
+  kind: "branch" | "sideChat" | "sideQuestion";
+  parentId?: string;
+}
+
 export interface Subagent {
   id?: string;
   parentId?: string;
@@ -45,6 +50,7 @@ export interface SessionMeta extends SessionRef {
   gitBranch: string | null;
   entrypoint: string | null;
   codex?: CodexThread;
+  fork?: SessionFork;
   subagent?: Subagent;
   firstTs: string | null;
   lastTs: string | null;

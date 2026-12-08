@@ -6,6 +6,14 @@ use std::{error::Error, path::Path};
 pub(crate) const USER_PROMPT: i64 = 14;
 pub(crate) const MODEL_RESPONSE: i64 = 15;
 pub(crate) const TOOL_RESULT: i64 = 132;
+/// `trajectory_meta.trajectory_type`：普通会话为 4，侧问（Side Question / `/btw`）为 22。
+pub(crate) const SIDE_QUESTION_TRAJECTORY: i64 = 22;
+
+pub(crate) struct ForkSource {
+    pub parent_id: String,
+    /// 继承自父会话的最后一个步骤序号；`idx <= fork_step` 属于共同历史。
+    pub fork_step: i64,
+}
 
 pub(crate) type ReadResult<T> = Result<T, Box<dyn Error>>;
 
@@ -81,6 +89,35 @@ pub(crate) fn client_id(path: &Path) -> Option<&str> {
         .file_name()?
         .to_str()
         .filter(|name| name.starts_with("antigravity"))
+}
+
+pub(crate) fn trajectory_type(connection: &Connection) -> ReadResult<Option<i64>> {
+    if !has_table(connection, "trajectory_meta")? {
+        return Ok(None);
+    }
+    Ok(connection
+        .query_row("SELECT trajectory_type FROM trajectory_meta LIMIT 1", [], |row| row.get(0))
+        .optional()?
+        .flatten())
+}
+
+/// 读取跨会话分叉来源：同会话回退/重试也会写入 `parent_references`，但指向自身 ID，必须过滤。
+/// 多层分叉会保留祖先引用，因此取最后一条指向其他会话的记录作为直接分叉点。
+pub(crate) fn fork_source(connection: &Connection, session_id: &str) -> ReadResult<Option<ForkSource>> {
+    if !has_table(connection, "parent_references")? {
+        return Ok(None);
+    }
+    let mut stmt = connection.prepare("SELECT data FROM parent_references ORDER BY idx")?;
+    let mut rows = stmt.query([])?;
+    let mut latest = None;
+    while let Some(row) = rows.next()? {
+        let blob: Vec<u8> = row.get(0)?;
+        let Ok(message) = Message::decode(&blob) else { continue };
+        let Some(parent_id) = message.text(6).filter(|&id| id != session_id) else { continue };
+        let Some(fork_step) = message.number(2).and_then(|step| i64::try_from(step).ok()) else { continue };
+        latest = Some(ForkSource { parent_id: parent_id.to_owned(), fork_step });
+    }
+    Ok(latest)
 }
 
 pub(crate) fn trajectory(connection: &Connection) -> ReadResult<(Trajectory, u64)> {

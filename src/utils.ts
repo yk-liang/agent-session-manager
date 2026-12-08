@@ -22,11 +22,21 @@ export function displaySessionId(session: SessionMeta): string {
   return session.subagent?.id ?? session.sessionId;
 }
 
-/** 侧聊也有 fork 来源；子智能体单独由会话树表示。 */
-export function sessionForkLabel(session: SessionMeta): "side chat" | "branch" | undefined {
-  if (!session.codex || session.subagent) return;
+/** 侧聊与侧问也有 fork 来源；子智能体单独由会话树表示。 */
+export function sessionForkLabel(session: SessionMeta): "side chat" | "side question" | "branch" | undefined {
+  if (session.subagent) return;
+  if (session.fork) {
+    if (session.fork.kind === "sideQuestion") return "side question";
+    if (session.fork.kind === "sideChat") return "side chat";
+    return "branch";
+  }
+  if (!session.codex) return;
   if (session.codex.sideChat) return "side chat";
   return session.codex.forkedFromId ? "branch" : undefined;
+}
+
+export function sessionForkParentId(session: SessionMeta): string | undefined {
+  return session.fork?.parentId ?? session.codex?.forkedFromId;
 }
 
 export function isEmptySession(session: SessionMeta) {
