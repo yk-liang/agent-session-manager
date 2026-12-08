@@ -39,7 +39,7 @@ Apple has not notarized the release. If macOS blocks the first launch, verify th
 
 ## Using the app
 
-- Select an agent to browse its local sessions. Turn on **已归档 (Archived)** to see archived Codex and OpenCode sessions. The app can archive and unarchive Codex sessions. Resuming in Terminal requires the agent’s command-line tool.
+- Select an agent to browse its local sessions. Turn on **已归档 (Archived)** to see archived Codex, OpenCode, and Antigravity sessions. The app can archive and unarchive Codex sessions. Resuming in Terminal requires the agent’s command-line tool.
 - The Qoder session list includes both Qoder and Qoder CN. When both have sessions, a `CN` badge precedes the model on Qoder CN sessions. Each edition has its own configuration and usage records.
 - In the Qoder session list, **清理空会话 (Clean up empty sessions)** previews verified empty sessions in the selected project, or in all projects under **全部会话 (All sessions)**. Sessions with only initialization logs or known state without a transcript can qualify. The list shows why each qualifies, along with its project and last modification time. Recently updated or unverifiable sessions are kept.
 - Codex also supports **清理空会话 (Clean up empty sessions)** while clients are running. Only standalone sessions whose logs contain a single initialization record, whose index and relationships pass verification, and that have not changed in the last 24 hours qualify. Each session is rechecked before requesting native permanent deletion and is skipped if it changed or has a writer lock conflict.

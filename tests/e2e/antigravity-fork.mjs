@@ -12,7 +12,7 @@ try {
   await page.addInitScript(() => {
     const projectDir = '-Users-demo-project';
     const cwd = '/Users/demo/project';
-    const makeSession = (sessionId, title, fork) => ({
+    const makeSession = (sessionId, title, fork, archived = false) => ({
       sessionId,
       projectDir,
       cwd,
@@ -31,14 +31,23 @@ try {
       assistantTextCount: 1,
       sizeBytes: 4096,
       hasTranscript: true,
-      archived: false,
+      archived,
     });
     const sessions = [
       makeSession('parent-1', '主会话标题', undefined),
       makeSession('sq-1', '侧问自己的提问', { kind: 'sideQuestion', parentId: 'parent-1' }),
       makeSession('br-1', '分支会话标题', { kind: 'branch', parentId: 'parent-1' }),
+      makeSession('arch-1', '桌面端已归档会话', undefined, true),
     ];
     const details = {
+      'arch-1': {
+        meta: sessions[3],
+        inherited: 0,
+        events: [
+          { uuid: 'arch-1:0', type: 'user', message: { role: 'user', content: [{ type: 'text', text: '归档会话提问' }] } },
+          { uuid: 'arch-1:1', type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: '归档会话回答' }] } },
+        ],
+      },
       'sq-1': {
         meta: sessions[1],
         inherited: 2,
@@ -66,12 +75,13 @@ try {
       transformCallback: cb => cb,
       invoke: async (cmd, args = {}) => {
         if (cmd === 'list_agents') {
-          return [{ id: 'antigravity', displayName: 'Antigravity', installed: true, supportsFork: false, supportsArchive: false, supportsArchivedSessions: false, deletePolicy: 'readOnly' }];
+          return [{ id: 'antigravity', displayName: 'Antigravity', installed: true, supportsFork: false, supportsArchive: false, supportsArchivedSessions: true, deletePolicy: 'readOnly' }];
         }
         if (cmd === 'catalog') {
+          const visible = args.includeArchived ? sessions : sessions.filter(s => !s.archived);
           return {
-            projects: [{ dirName: projectDir, displayPath: cwd, sessionCount: sessions.length, lastActivity: '2026-12-08T09:10:00.000Z' }],
-            sessions,
+            projects: [{ dirName: projectDir, displayPath: cwd, sessionCount: visible.length, lastActivity: '2026-12-08T09:10:00.000Z' }],
+            sessions: visible,
             warnings: [],
           };
         }
@@ -126,8 +136,21 @@ try {
     assert.equal(await detailBtn.getAttribute('aria-expanded'), 'false');
   }
 
+  // 验证只读已归档过滤：默认隐藏，勾选「已归档」后展示丝带和详情标签，且不提供写操作归档按钮。
+  const archiveFilter = page.getByRole('checkbox', { name: '已归档', exact: true });
+  const archivedCard = page.locator('.session-card.archived');
+  assert.equal(await archivedCard.count(), 0);
+  await archiveFilter.check();
+  await archivedCard.getByText('桌面端已归档会话', { exact: true }).click();
+  await page.locator('.detail-title').filter({ hasText: /^桌面端已归档会话$/ }).waitFor();
+  assert.equal(await page.locator('.detail-header .status-tag').getByText('已归档', { exact: true }).count(), 1);
+  assert.equal(await page.locator('.detail-header').getByRole('button', { name: /归档/ }).count(), 0);
+  assert.equal(await archivedCard.locator('.session-card-actions').count(), 0);
+  await archiveFilter.uncheck();
+  await archivedCard.waitFor({ state: 'hidden' });
+
   assert.deepEqual(errors, []);
-  console.log(`PASS: Antigravity side question and branch badges, fork capsules, outline toggle, and boundary context (${engine})`);
+  console.log(`PASS: Antigravity side question, branch badges, fork capsules, outline toggle, boundary context, and archived filter (${engine})`);
 } finally {
   await browser?.close();
 }

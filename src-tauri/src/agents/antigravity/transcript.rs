@@ -548,7 +548,12 @@ mod tests {
         // 故意不写 parent_references，验证 conversation_parents 兜底提供 parent_id。
         sq_con.execute("INSERT INTO steps VALUES (0, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload("侧问提问")]).unwrap();
 
-        let catalog = super::super::catalog_in(&[conv.clone()], true, &|| false).unwrap();
+        let catalog = super::super::catalog_in(
+            &[conv.clone()],
+            crate::agents::CatalogFilter { include_empty: true, include_archived: false },
+            &|| false,
+        )
+        .unwrap();
         let sub = catalog.sessions.iter().find(|s| s.session_id == "sub-1").unwrap();
         assert!(sub.subagent.is_some());
         assert_eq!(sub.fork, None);
@@ -564,23 +569,233 @@ mod tests {
     }
 
     #[test]
+    fn archived_annotations_filter_catalog_inherit_for_subagent_and_side_question_but_not_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let conv = dir.path().join("conversations");
+        let annotations = dir.path().join("annotations");
+        std::fs::create_dir_all(&conv).unwrap();
+        std::fs::create_dir_all(&annotations).unwrap();
+
+        let summary_db = rusqlite::Connection::open(dir.path().join("conversation_summaries.db")).unwrap();
+        summary_db
+            .execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    workspace_uris TEXT NOT NULL DEFAULT '[]',
+                    last_modified_time DATETIME NOT NULL DEFAULT '2026-12-08T09:00:00Z',
+                    parent_conversation_id TEXT NOT NULL DEFAULT '',
+                    nesting_depth INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL);",
+            )
+            .unwrap();
+        summary_db
+            .execute(
+                "INSERT INTO conversation_summaries VALUES ('root-1', '已归档主会话', '[\"file:///tmp/demo\"]', '2026-12-08T09:00:00Z', '', 0)",
+                [],
+            )
+            .unwrap();
+        summary_db
+            .execute(
+                "INSERT INTO conversation_summaries VALUES ('sub-1', '子任务', '[\"file:///tmp/demo\"]', '2026-12-08T09:01:00Z', 'root-1', 1)",
+                [],
+            )
+            .unwrap();
+        summary_db
+            .execute(
+                "INSERT INTO conversation_summaries VALUES ('br-1', '独立分支', '[\"file:///tmp/demo\"]', '2026-12-08T09:02:00Z', '', 0)",
+                [],
+            )
+            .unwrap();
+        summary_db
+            .execute("INSERT INTO conversation_parents VALUES ('sq-1', 'root-1')", [])
+            .unwrap();
+
+        let create_conv = |id: &str, trajectory_type: i64, fork_parent: Option<&str>, text: &str| {
+            let db = rusqlite::Connection::open(conv.join(format!("{id}.db"))).unwrap();
+            db.execute_batch(
+                "CREATE TABLE trajectory_meta (trajectory_id TEXT, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+                 CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB);
+                 CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO trajectory_meta VALUES (?1, ?2, ?3, 1)",
+                rusqlite::params![format!("t-{id}"), id, trajectory_type],
+            )
+            .unwrap();
+            if let Some(parent) = fork_parent {
+                db.execute("INSERT INTO parent_references VALUES (0, ?1)", [parent_ref(parent, 0)]).unwrap();
+                db.execute("INSERT INTO steps VALUES (0, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload("继承问题")]).unwrap();
+                db.execute("INSERT INTO steps VALUES (1, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload(text)]).unwrap();
+            } else {
+                db.execute("INSERT INTO steps VALUES (0, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload(text)]).unwrap();
+            }
+        };
+        create_conv("root-1", 4, None, "主会话提问");
+        create_conv("sub-1", 4, None, "子智能体任务");
+        create_conv("sq-1", 22, Some("root-1"), "侧问问题");
+        create_conv("br-1", 4, Some("root-1"), "分支问题");
+
+        // 仅主会话在 annotations 中标为 archived:true；分支保持未归档。
+        std::fs::write(
+            annotations.join("root-1.pbtxt"),
+            r#"title:"已归档主会话"  archived:true  archival_status_timestamp:{seconds:1796716191  nanos:0}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            annotations.join("br-1.pbtxt"),
+            r#"title:"独立分支"  last_user_view_time:{seconds:1796716200  nanos:0}"#,
+        )
+        .unwrap();
+
+        let source = super::super::AntigravitySource;
+        assert!(source.supports_archived_sessions());
+        assert!(!source.supports_archive());
+
+        // 默认不包含已归档：仅保留独立分支 br-1。
+        let active = super::super::catalog_in(
+            &[conv.clone()],
+            crate::agents::CatalogFilter { include_empty: false, include_archived: false },
+            &|| false,
+        )
+        .unwrap();
+        let active_ids: Vec<_> = active.sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(active_ids, vec!["br-1"]);
+        assert!(!active.sessions[0].archived);
+
+        // 勾选「已归档」：root-1、sub-1、sq-1 均标为 archived=true，br-1 保持 false。
+        let all = super::super::catalog_in(
+            &[conv.clone()],
+            crate::agents::CatalogFilter { include_empty: false, include_archived: true },
+            &|| false,
+        )
+        .unwrap();
+        for (id, expected) in [("root-1", true), ("sub-1", true), ("sq-1", true), ("br-1", false)] {
+            let meta = all.sessions.iter().find(|s| s.session_id == id).unwrap();
+            assert_eq!(meta.archived, expected, "catalog archived mismatch for {id}");
+            let detail = super::super::read_session_in(&[conv.clone()], &meta.project_dir, id).unwrap();
+            assert_eq!(detail.meta.archived, expected, "read_session archived mismatch for {id}");
+        }
+
+        // 仅修改 annotations/*.pbtxt 取消归档（不触碰 .db），缓存下的目录扫描应立即反映变化。
+        std::fs::write(annotations.join("root-1.pbtxt"), r#"title:"已归档主会话"  archived:false"#).unwrap();
+        let unarchived = super::super::catalog_in(
+            &[conv.clone()],
+            crate::agents::CatalogFilter { include_empty: false, include_archived: false },
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(unarchived.sessions.len(), 4);
+        assert!(unarchived.sessions.iter().all(|s| !s.archived));
+    }
+
+    #[test]
+    fn archived_session_in_primary_root_is_not_resurrected_by_unarchived_backup_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary_conv = dir.path().join("primary/conversations");
+        let primary_ann = dir.path().join("primary/annotations");
+        let backup_conv = dir.path().join("backup/conversations");
+        std::fs::create_dir_all(&primary_conv).unwrap();
+        std::fs::create_dir_all(&primary_ann).unwrap();
+        std::fs::create_dir_all(&backup_conv).unwrap();
+
+        for (root, time_str) in [
+            (&primary_conv, "2026-12-08T10:00:00Z"),
+            (&backup_conv, "2026-12-08T08:00:00Z"),
+        ] {
+            let summary_db = rusqlite::Connection::open(root.parent().unwrap().join("conversation_summaries.db")).unwrap();
+            summary_db
+                .execute_batch(
+                    "CREATE TABLE conversation_summaries (
+                        conversation_id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL DEFAULT '',
+                        workspace_uris TEXT NOT NULL DEFAULT '[]',
+                        last_modified_time DATETIME NOT NULL
+                     );",
+                )
+                .unwrap();
+            summary_db
+                .execute(
+                    "INSERT INTO conversation_summaries VALUES ('same-1', '同一会话', '[\"file:///tmp/demo\"]', ?1)",
+                    [time_str],
+                )
+                .unwrap();
+            let db = rusqlite::Connection::open(root.join("same-1.db")).unwrap();
+            db.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);")
+                .unwrap();
+            db.execute("INSERT INTO steps VALUES (0, ?1, X'', ?2)", rusqlite::params![USER_PROMPT, prompt_payload("问题")]).unwrap();
+        }
+        std::fs::write(primary_ann.join("same-1.pbtxt"), r#"title:"同一会话"  archived:true"#).unwrap();
+
+        let hidden = super::super::catalog_in(
+            &[primary_conv.clone(), backup_conv.clone()],
+            crate::agents::CatalogFilter { include_empty: false, include_archived: false },
+            &|| false,
+        )
+        .unwrap();
+        assert!(hidden.sessions.is_empty());
+
+        let shown = super::super::catalog_in(
+            &[primary_conv, backup_conv],
+            crate::agents::CatalogFilter { include_empty: false, include_archived: true },
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(shown.sessions.len(), 1);
+        assert!(shown.sessions[0].archived);
+    }
+
+    #[test]
+    fn watch_spec_observes_antigravity_annotation_pbtxt_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let annotations = dir.path().join("annotations");
+        std::fs::create_dir_all(&annotations).unwrap();
+        let spec = crate::session_watch::WatchSpec::from_paths(
+            "antigravity",
+            annotations.clone(),
+            crate::agents::AgentWatchPaths {
+                root_file_patterns: vec![("", ".pbtxt")],
+                ..Default::default()
+            },
+        );
+        let modify = |path| notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Any)).add_path(path);
+        assert!(spec.relevant(&modify(annotations.join("a28fa06a-d726-40fc-8c9c-dbcbd4d169aa.pbtxt"))));
+        assert!(!spec.relevant(&modify(annotations.join("tmp.swap"))));
+    }
+
+    #[test]
     #[ignore = "需要本机已有 Antigravity 会话"]
     fn real_antigravity_forks_and_side_questions() {
         let source = super::super::AntigravitySource;
-        let catalog = source.catalog(true).unwrap();
+        let active = source.catalog(true).unwrap();
+        let catalog = source
+            .scan_catalog(
+                crate::agents::CatalogFilter { include_empty: true, include_archived: true },
+                &|| false,
+            )
+            .unwrap();
+        assert!(active.warnings.is_empty(), "{:?}", active.warnings);
         assert!(catalog.warnings.is_empty(), "{:?}", catalog.warnings);
+        assert!(active.sessions.iter().all(|s| !s.archived));
+        assert!(catalog.sessions.len() >= active.sessions.len());
+        let archived_count = catalog.sessions.iter().filter(|s| s.archived).count();
+        assert_eq!(catalog.sessions.len() - active.sessions.len(), archived_count);
         for session in &catalog.sessions {
             assert!(!(session.fork.is_some() && session.subagent.is_some()), "{}", session.session_id);
-            if session.fork.is_some() || session.subagent.is_some() {
+            if session.fork.is_some() || session.subagent.is_some() || session.archived {
                 let detail = source.read_session(&session.project_dir, &session.session_id).unwrap();
                 assert!(detail.warnings.is_empty(), "{}: {:?}", session.session_id, detail.warnings);
                 assert_eq!(detail.meta.fork, session.fork);
                 assert_eq!(detail.meta.subagent, session.subagent);
+                assert_eq!(detail.meta.archived, session.archived);
                 let first_own = detail.events.get(detail.inherited)
                     .and_then(|event| event["context"]["kind"].as_str().or_else(|| event["type"].as_str()));
                 println!(
-                    "id={} fork={:?} subagent={} inherited={}/{} own_user={} own_asst={} first_own={:?}",
+                    "id={} archived={} fork={:?} subagent={} inherited={}/{} own_user={} own_asst={} first_own={:?}",
                     &session.session_id[..8.min(session.session_id.len())],
+                    session.archived,
                     session.fork,
                     session.subagent.is_some(),
                     detail.inherited,

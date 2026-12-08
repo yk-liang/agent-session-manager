@@ -1,3 +1,4 @@
+mod annotations;
 mod deletion;
 pub(crate) mod models;
 pub(crate) mod proto;
@@ -12,11 +13,11 @@ use super::deletion::{Outcome, PreserveUsage};
 use super::search::SessionRef;
 use super::{
     assemble_catalog, expand_tilde, read_dir_warned, AgentSource, AgentWatchPaths, Catalog,
-    DeletePolicy, SessionDetail, SessionMeta,
+    CatalogFilter, DeletePolicy, ForkKind, SessionDetail, SessionMeta,
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -116,13 +117,13 @@ fn candidate_files(roots: &[PathBuf], warnings: &mut Vec<String>) -> Vec<PathBuf
     paths
 }
 
-fn catalog_in(roots: &[PathBuf], include_empty: bool, cancelled: &dyn Fn() -> bool) -> Result<Catalog, String> {
+fn catalog_in(roots: &[PathBuf], filter: CatalogFilter, cancelled: &dyn Fn() -> bool) -> Result<Catalog, String> {
     let mut warnings = Vec::new();
     let mut sessions = BTreeMap::<_, SessionMeta>::new();
     let managed_root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, roots));
     for root in roots {
         for mut meta in root_sessions(root, &mut warnings, cancelled)? {
-            if include_empty || !meta.is_empty() {
+            if filter.include_empty || !meta.is_empty() {
                 meta.can_delete = Some(managed_root.as_ref() == Some(root) && deletion::valid_id(&meta.session_id));
                 let key = (meta.project_dir.clone(), meta.session_id.clone());
                 if sessions.get(&key).is_none_or(|old| prefer(&meta, old)) {
@@ -134,6 +135,8 @@ fn catalog_in(roots: &[PathBuf], include_empty: bool, cancelled: &dyn Fn() -> bo
     let mut catalog = assemble_catalog(
         sessions
             .into_values()
+            // 跨目录去重后再按归档过滤，避免旧备份目录里的未归档副本把当前已归档会话重新拉出来。
+            .filter(|meta| filter.include_archived || !meta.archived)
             .map(|meta| {
                 let display = meta.cwd.clone().unwrap_or_else(|| "(未知目录)".into());
                 (meta, display)
@@ -158,10 +161,45 @@ fn node(meta: &SessionMeta, index: &Index) -> Node {
     Node { child: summary.is_some_and(|summary| summary.child), ..Node::new(meta.location(), parent) }
 }
 
+/// 判定会话归档状态：自身 `annotations/<id>.pbtxt` 优先；
+/// 子智能体和侧问在桌面端无独立归档入口，未单独标注时沿父链继承归档状态，普通分支保持独立。
+fn resolve_archived(
+    meta: &SessionMeta,
+    index: &Index,
+    mut lookup: impl FnMut(&str) -> Option<bool>,
+) -> bool {
+    if let Some(archived) = lookup(&meta.session_id) {
+        return archived;
+    }
+    let start = if meta.subagent.is_some() {
+        index
+            .get(&meta.session_id)
+            .and_then(|summary| summary.parent_id.as_deref())
+            .or_else(|| meta.subagent.as_ref().and_then(|sub| sub.parent_id.as_deref()))
+    } else if let Some(fork) = meta.fork.as_ref().filter(|fork| fork.kind == ForkKind::SideQuestion) {
+        fork.parent_id.as_deref()
+    } else {
+        return false;
+    };
+    let mut seen = HashSet::from([meta.session_id.as_str()]);
+    let mut current = start;
+    while let Some(parent_id) = current.filter(|id| seen.insert(id)) {
+        if let Some(archived) = lookup(parent_id) {
+            return archived;
+        }
+        current = index
+            .get(parent_id)
+            .and_then(|summary| summary.parent_id.as_deref())
+            .or_else(|| index.fork_parent(parent_id));
+    }
+    false
+}
+
 /// 一个会话目录内的全部会话摘要，子会话关系按该目录的索引解析。
 fn root_sessions(root: &Path, warnings: &mut Vec<String>, cancelled: &dyn Fn() -> bool) -> Result<Vec<SessionMeta>, String> {
     super::check_catalog_cancelled(cancelled)?;
     let index = load_index(root, warnings);
+    let annotations = annotations::read_dir(root, warnings);
     let mut sessions = Vec::new();
     for path in candidate_files(&[root.to_path_buf()], warnings) {
         super::check_catalog_cancelled(cancelled)?;
@@ -180,6 +218,7 @@ fn root_sessions(root: &Path, warnings: &mut Vec<String>, cancelled: &dyn Fn() -
         if meta.subagent.is_some() {
             meta.fork = None;
         }
+        meta.archived = resolve_archived(meta, &index, |id| annotations.get(id).copied());
     }
     Ok(sessions)
 }
@@ -223,6 +262,51 @@ fn prefer(next: &SessionMeta, old: &SessionMeta) -> bool {
     )
 }
 
+fn read_session_in(
+    roots: &[PathBuf],
+    project_dir: &str,
+    session_id: &str,
+) -> Result<SessionDetail, String> {
+    let mut warnings = Vec::new();
+    let mut detail: Option<SessionDetail> = None;
+    let managed_root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, roots));
+    for path in candidate_files(roots, &mut warnings) {
+        if path.file_stem().and_then(|stem| stem.to_str()) != Some(session_id) {
+            continue;
+        }
+        let Some(root) = path.parent() else { continue };
+        let index = load_index(root, &mut warnings);
+        match transcript::read(&path, true) {
+            Ok(mut next) => {
+                summaries::apply(&mut next.meta, &path, &index);
+                next.meta.subagent = ancestry(root, &index, &next.meta);
+                if next.meta.subagent.is_some() {
+                    next.meta.fork = None;
+                }
+                next.meta.archived = resolve_archived(&next.meta, &index, |id| {
+                    annotations::read_one(root, id, &mut warnings)
+                });
+                if next.meta.project_dir == project_dir
+                    && detail.as_ref().is_none_or(|old| prefer(&next.meta, &old.meta))
+                {
+                    next.meta.can_delete =
+                        Some(managed_root.as_deref() == Some(root) && deletion::valid_id(session_id));
+                    detail = Some(next);
+                }
+            }
+            Err(error) => warnings.push(error),
+        }
+    }
+    if let Some(mut detail) = detail {
+        detail.warnings.extend(warnings);
+        return Ok(detail);
+    }
+    Err(warnings
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| "Antigravity 会话不存在或项目已变化".into()))
+}
+
 pub struct AntigravitySource;
 
 impl AgentSource for AntigravitySource {
@@ -234,6 +318,9 @@ impl AgentSource for AntigravitySource {
     }
     fn is_installed(&self) -> bool {
         conversation_dirs().iter().any(|dir| dir.is_dir())
+    }
+    fn supports_archived_sessions(&self) -> bool {
+        true
     }
     fn data_dir(&self) -> Option<PathBuf> {
         let (roots, _) = data_roots();
@@ -247,10 +334,15 @@ impl AgentSource for AntigravitySource {
     fn watch_locations(&self) -> Vec<(PathBuf, AgentWatchPaths)> {
         conversation_dirs().into_iter().flat_map(|root| {
             let index_root = summaries::path(&root).parent().unwrap_or(&root).to_path_buf();
+            let annotations_dir = annotations::dir(&root);
             [
                 (root, self.watch_paths()),
                 (index_root, AgentWatchPaths {
                     root_files: vec![summaries::DATABASE, summaries::DATABASE_WAL],
+                    ..Default::default()
+                }),
+                (annotations_dir, AgentWatchPaths {
+                    root_file_patterns: vec![("", ".pbtxt")],
                     ..Default::default()
                 }),
             ]
@@ -264,46 +356,13 @@ impl AgentSource for AntigravitySource {
     }
     fn scan_catalog(
         &self,
-        filter: crate::agents::CatalogFilter,
+        filter: CatalogFilter,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Catalog, String> {
-        catalog_in(&conversation_dirs(), filter.include_empty, cancelled)
+        catalog_in(&conversation_dirs(), filter, cancelled)
     }
     fn read_session(&self, project_dir: &str, session_id: &str) -> Result<SessionDetail, String> {
-        let mut warnings = Vec::new();
-        let mut detail: Option<SessionDetail> = None;
-        let roots = conversation_dirs();
-        let managed_root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, &roots));
-        for path in candidate_files(&roots, &mut warnings) {
-            if path.file_stem().and_then(|stem| stem.to_str()) != Some(session_id) {
-                continue;
-            }
-            let Some(root) = path.parent() else { continue };
-            let index = load_index(root, &mut warnings);
-            match transcript::read(&path, true) {
-                Ok(mut next) => {
-                    summaries::apply(&mut next.meta, &path, &index);
-                    next.meta.subagent = ancestry(root, &index, &next.meta);
-                    if next.meta.subagent.is_some() {
-                        next.meta.fork = None;
-                    }
-                    if next.meta.project_dir == project_dir
-                        && detail.as_ref().is_none_or(|old| prefer(&next.meta, &old.meta))
-                    {
-                        next.meta.can_delete =
-                            Some(managed_root.as_deref() == Some(root) && deletion::valid_id(session_id));
-                        detail = Some(next);
-                    }
-                }
-                Err(error) => warnings.push(error),
-            }
-        }
-        if let Some(mut detail) = detail {
-            detail.warnings.extend(warnings);
-            return Ok(detail);
-        }
-        Err(warnings.into_iter().next()
-            .unwrap_or_else(|| "Antigravity 会话不存在或项目已变化".into()))
+        read_session_in(&conversation_dirs(), project_dir, session_id)
     }
     fn search_events(&self, meta: &SessionMeta) -> Result<Vec<Value>, String> {
         let path = meta.source_files.first().ok_or("缺少会话文件定位信息")?;
