@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import * as api from "../api";
+import type { HostId } from "../types";
 import type { EventPage, EventQuery, RequestFilters } from "./types";
 
 interface ViewAnchor { id: string; isDetailRow: boolean; offset: number }
@@ -12,7 +13,7 @@ function readViewAnchor(table: HTMLDivElement | null): ViewAnchor | null {
   return row ? { id: row.dataset.eventId!, isDetailRow: row.classList.contains("request-detail-row"), offset: row.getBoundingClientRect().top - top } : null;
 }
 
-export function useRequestPage(query: EventQuery, revision: string) {
+export function useRequestPage(host: HostId, query: EventQuery, revision: string) {
   const [filters, setFilters] = useState<RequestFilters | null>(null);
   const filtersKey = useRef("");
   const [page, setPage] = useState<EventPage | null>(null);
@@ -33,7 +34,7 @@ export function useRequestPage(query: EventQuery, revision: string) {
   const pageInputRef = useRef<HTMLInputElement>(null);
   const restoreView = useRef<ViewAnchor | "top" | null>(null);
   const retry = useRef({ page: 1, refresh: false });
-  const queryKey = JSON.stringify(query);
+  const queryKey = JSON.stringify([host, query]);
   const loadPage = async (pageNumber: number, refresh = false) => {
     const requestId = ++requestSequence.current;
     const startedRevision = latestRevision.current;
@@ -47,10 +48,10 @@ export function useRequestPage(query: EventQuery, revision: string) {
     setPhase(refresh ? "refresh" : "navigate");
     setError("");
     try {
-      const key = JSON.stringify({ ...query, limit: undefined, revision: startedRevision });
+      const key = JSON.stringify({ host, ...query, limit: undefined, revision: startedRevision });
       const result = await api.readRequestEvents({
         ...query, page: pageNumber, includeFilters: filtersKey.current !== key, ...(anchor && { anchor: anchor.id }),
-      }, generation);
+      }, generation, host);
       if (requestSequence.current !== requestId) return;
       if (!result || !Array.isArray(result.events)) throw new Error("请求记录格式无效");
       scrolled = refresh && Math.abs((table.current?.scrollTop ?? 0) - scrollTop) > 1;
@@ -89,8 +90,8 @@ export function useRequestPage(query: EventQuery, revision: string) {
     setExpandedRequestId(null);
     setPageInput("1");
     navigate();
-    return () => { ++requestSequence.current; busy.current = false; void api.cancelRequestEvents().catch(() => {}); };
-  }, [queryKey]);
+    return () => { ++requestSequence.current; busy.current = false; void api.cancelRequestEvents(host).catch(() => {}); };
+  }, [host, queryKey]);
   useEffect(() => {
     if (busy.current) return;
     let timer: number;

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { useDelayedBusy } from "../useDelayedBusy";
-import type { AgentInfo } from "../types";
+import type { AgentInfo, HostId } from "../types";
 import type { EventQuery, RequestEvent, RequestFilters, RequestOutcome } from "./types";
 import { formatCount } from "./format";
 import { summaryQuery, type UsagePeriod } from "./range";
@@ -19,6 +19,7 @@ import { defaultRequestSelection, REQUEST_PAGE_SIZES, type RequestSelection } fr
 import { useUiPreference } from "../useUiPreference";
 
 interface Props {
+  host: HostId;
   agents: AgentInfo[];
   period: UsagePeriod;
   now: Date;
@@ -53,16 +54,25 @@ function filterOptions(
   ];
 }
 
-export default function RequestEvents({ agents, period, now, agent, revision, showToast, onOpenSession, syncing = false }: Props) {
-  const [requestFilters, setRequestFilters] = useUiPreference("requestFilters");
-  const selection = (Object.prototype.hasOwnProperty.call(requestFilters, agent) ? requestFilters[agent] : undefined) ?? defaultRequestSelection;
-  const onSelectionChange = (filters: RequestSelection) => setRequestFilters(current => ({ ...current, [agent]: filters }));
+export default function RequestEvents({ host, agents, period, now, agent, revision, showToast, onOpenSession, syncing = false }: Props) {
+  const [localRequestFilters, setLocalRequestFilters] = useUiPreference("requestFilters");
+  const [remoteSelection, setRemoteSelection] = useState<RequestSelection>(defaultRequestSelection);
+  const selection = host === null
+    ? ((Object.prototype.hasOwnProperty.call(localRequestFilters, agent) ? localRequestFilters[agent] : undefined) ?? defaultRequestSelection)
+    : remoteSelection;
+  const onSelectionChange = (filters: RequestSelection) => {
+    if (host === null) {
+      setLocalRequestFilters(current => ({ ...current, [agent]: filters }));
+      return;
+    }
+    setRemoteSelection(filters);
+  };
   const { model, project, status } = selection;
   const [{ requestPageSize: pageSize }, setUsage] = useUiPreference("usage");
   const [copyError, setCopyError] = useState("");
   const [showCleanup, setShowCleanup] = useState(false);
   const sessionJump = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => sessionJump.current?.abort(), [agent, period, model, project, status, pageSize]);
+  useLayoutEffect(() => () => sessionJump.current?.abort(), [host, agent, period, model, project, status, pageSize]);
   const openSession = useCallback((event: RequestEvent) => {
     sessionJump.current?.abort();
     const jump = new AbortController();
@@ -82,7 +92,7 @@ export default function RequestEvents({ agents, period, now, agent, revision, sh
     from, to, limit: pageSize,
   };
   const { filters, page, pageCount, pageInput, pageInputRef, setPageInput, table, onTableScroll,
-    loading, navigating, error, retryLoad, goToPage, expandedRequestId, setExpandedRequestId } = useRequestPage(query, revision);
+    loading, navigating, error, retryLoad, goToPage, expandedRequestId, setExpandedRequestId } = useRequestPage(host, query, revision);
   const showLoading = useDelayedBusy(navigating);
   const events = page?.events ?? [];
   const copyFeedback = useMemo(() => ({
@@ -159,7 +169,7 @@ export default function RequestEvents({ agents, period, now, agent, revision, sh
         </nav>}
       </div>
     </div>
-    {showCleanup && <OrphanCleanupDialog agents={agents} agent={agent} onCancel={() => setShowCleanup(false)}
+    {showCleanup && <OrphanCleanupDialog host={host} agents={agents} agent={agent} onCancel={() => setShowCleanup(false)}
       onComplete={finishCleanup} />}
   </section>;
 }

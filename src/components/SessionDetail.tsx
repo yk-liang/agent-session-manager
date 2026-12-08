@@ -12,13 +12,14 @@ import { EventView } from "./SessionEvent";
 import { DEFAULT_VISIBILITY, rowEndsWithMessage, sessionContent, visibleSegments, type SessionReading, type VisibleRow } from "../sessionContent";
 import { useUiPreference } from "../useUiPreference";
 import { eventMatches, eventTextParts } from "../conversationText";
-import type { AgentInfo, ConversationSearchTarget, SessionDetail as Detail, SessionMeta } from "../types";
+import type { AgentInfo, ConversationSearchTarget, HostId, SessionDetail as Detail, SessionMeta } from "../types";
 import { displaySessionId, formatLocalDateTime, formatMessageTimestamp, sessionForkLabel, sessionKey } from "../utils";
 import { historicalModels } from "../models";
 import ReadDiagnostics from "./ReadDiagnostics";
 import UiIcon from "./UiIcon";
 
 interface Props {
+  host: HostId;
   detail: Detail;
   reading: SessionReading;
   agent: AgentInfo;
@@ -48,7 +49,7 @@ function SessionId({ id, parent = false, onError }: { id: string; parent?: boole
   );
 }
 
-export default function SessionDetailView({ detail, reading, agent, onRequestDelete, onToggleArchive, onOpenParent, onReveal, actionsDisabled, toast, searchTarget = null, onRetryRead }: Props) {
+export default function SessionDetailView({ host, detail, reading, agent, onRequestDelete, onToggleArchive, onOpenParent, onReveal, actionsDisabled, toast, searchTarget = null, onRetryRead }: Props) {
   const { meta } = detail;
   const key = sessionKey(meta);
   const parentId = meta.subagent?.parentId;
@@ -80,8 +81,8 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
     return bySnippet >= 0 ? bySnippet : find(matches);
   }, [detail.events, inherited, searchTarget]);
 
-  const state = useMemo(() => ({ ...reading, markdown: renderMarkdown, cwd: meta.cwd, onCopyError: reportCopyError }),
-    [reading, renderMarkdown, meta.cwd, reportCopyError]);
+  const state = useMemo(() => ({ ...reading, host, markdown: renderMarkdown, cwd: meta.cwd, onCopyError: reportCopyError }),
+    [reading, host, renderMarkdown, meta.cwd, reportCopyError]);
   const segments = useMemo(() => visibility === DEFAULT_VISIBILITY ? content.visible
     : visibleSegments(content.rows, visibility, inherited), [content, visibility, inherited]);
   const [, rerender] = useReducer((count: number) => count + 1, 0);
@@ -179,7 +180,7 @@ export default function SessionDetailView({ detail, reading, agent, onRequestDel
         </div>
         <div className="detail-toolbar">
           <div className="detail-actions">
-            <SessionActions agent={agent} session={meta} onRequestDelete={onRequestDelete}
+            <SessionActions host={host} agent={agent} session={meta} onRequestDelete={onRequestDelete}
               onToggleArchive={onToggleArchive} toast={toast} disabled={actionsDisabled} />
             {onOpenParent && <button type="button" onClick={onOpenParent} disabled={actionsDisabled}
               aria-label={`打开父会话 ${parentId}`}>打开父会话</button>}

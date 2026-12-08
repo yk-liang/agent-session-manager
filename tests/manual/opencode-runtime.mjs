@@ -101,7 +101,7 @@ try {
   const db = (await run(bin, ['debug', 'paths', 'db'])).stdout.trim();
   await stopNative();
   const exported = path.join(root, 'fixture.json');
-  const checked = await run('cargo', ['test', '--offline', '--locked', 'installed_v2_runtime_database_if_requested', '--', '--nocapture'], {
+  const checked = await run('cargo', ['test', '-p', 'asm-core', '--offline', '--locked', 'installed_v2_runtime_database_if_requested', '--', '--nocapture'], {
     cwd: path.join(repo, 'src-tauri'), timeout: 180000,
     env: { ...env, ASM_OPENCODE_LIVE_DB: db, ASM_OPENCODE_LIVE_EXPORT: exported },
   });

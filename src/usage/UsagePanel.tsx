@@ -5,7 +5,7 @@ import { useUiPreference } from "../useUiPreference";
 import type { PriceStatusFilter, UsageTab } from "../uiPreferences";
 import { requestRecordCounts } from "./metrics";
 import { summaryQuery, type UsagePeriod } from "./range";
-import type { AgentInfo } from "../types";
+import type { AgentInfo, HostId } from "../types";
 import type { RequestEvent, UsageSummary } from "./types";
 import ModelPrices from "./pricing/ModelPrices";
 import RequestEvents from "./RequestEvents";
@@ -30,14 +30,18 @@ const subTabs = [
 ] as const;
 
 export default function UsagePanel({
+  host,
   agents,
   agent,
+  connectionId,
   onRequestCounts,
   onOpenSession,
   showToast,
 }: {
+  host: HostId;
   agents: AgentInfo[];
   agent: string;
+  connectionId: number;
   onRequestCounts: (counts: ReadonlyMap<string, number | null>) => void;
   onOpenSession: (event: RequestEvent, signal: AbortSignal) => void;
   showToast: (message: string) => void;
@@ -57,9 +61,9 @@ export default function UsagePanel({
     setUsage(current => ({ ...current, tab }));
   };
   const now = useUsageDate();
-  const { syncStatus, syncUnavailable, pricingRevision, onPricingChanged, checkUsage, recollectUsage } = useUsageSync();
+  const { syncStatus, syncUnavailable, pricingRevision, onPricingChanged, checkUsage, recollectUsage } = useUsageSync(host, connectionId);
   const syncRevision = syncStatus?.revision ?? 0;
-  const { summary, queryLoading, queryError, retrySummary } = useUsageSummary(summaryQuery(period, now), syncRevision, pricingRevision);
+  const { summary, queryLoading, queryError, retrySummary } = useUsageSummary(host, summaryQuery(period, now), syncRevision, pricingRevision, connectionId);
 
   const agentCounts = useMemo(() => {
     if (!summary) return new Map<string, number | null>();
@@ -102,7 +106,7 @@ export default function UsagePanel({
         ? "首次同步尚未完成"
         : "所选范围暂无记录";
 
-  const revision = `${syncRevision}:${Math.max(pricingRevision, summary?.pricingRevision ?? 0)}`;
+  const revision = `${syncRevision}:${Math.max(pricingRevision, summary?.pricingRevision ?? 0)}:${connectionId}`;
 
   return (
     <div ref={pageRef} className={`usage-page${subTab === "events" ? " fill" : ""}`}>
@@ -157,6 +161,7 @@ export default function UsagePanel({
         ) : subTab === "events" && (
           <RequestEvents
             key={agent}
+            host={host}
             agents={agents}
             period={period}
             now={now}
@@ -169,6 +174,7 @@ export default function UsagePanel({
         )}
         {pricesVisited && (
           <ModelPrices
+            host={host}
             active={subTab === "prices"}
             agent={agent}
             revision={revision}

@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run build && npm run build:remote",
     "frontendDist": "../dist"
   },
   "app": {
@@ -58,7 +58,8 @@
       "../public/licenses/markdown.txt": "licenses/markdown.txt",
       "../public/licenses/ccusage.txt": "licenses/ccusage.txt",
       "../public/licenses/agent-events.txt": "licenses/agent-events.txt",
-      "../public/licenses/zstd.txt": "licenses/zstd.txt"
+      "../public/licenses/zstd.txt": "licenses/zstd.txt",
+      "resources/remote": "remote"
     }
   }
 }

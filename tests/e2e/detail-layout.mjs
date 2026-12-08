@@ -62,7 +62,7 @@ const messageSpacing=async()=>{
 try{
   let detail;
   if(process.env.ASM_LAYOUT_USE_REAL==='1') {
-    await promisify(execFile)('cargo',['run','--offline','--locked','--example','opencode_perf'],{cwd:path.resolve('src-tauri'),env:{...process.env,ASM_OPENCODE_SESSION:'ses_f36bdb6b8ffe8aaxELwqmbD8tU',ASM_OPENCODE_VIEW_EXPORT:exported},timeout:180000});
+    await promisify(execFile)('cargo',['run','-p','asm-core','--offline','--locked','--example','opencode_perf'],{cwd:path.resolve('src-tauri'),env:{...process.env,ASM_OPENCODE_SESSION:'ses_f36bdb6b8ffe8aaxELwqmbD8tU',ASM_OPENCODE_VIEW_EXPORT:exported},timeout:180000});
     detail=JSON.parse(readFileSync(exported,'utf8'));
   } else {
     const shortTool=name=>({type:'assistant',message:{content:[{type:'tool_use',name}]}});
