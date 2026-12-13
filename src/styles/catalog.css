@@ -14,7 +14,6 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
 }
 
 .sidebar-title {
@@ -193,7 +192,6 @@
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  overscroll-behavior-y: contain;
   overflow-anchor: none;
 }
 
