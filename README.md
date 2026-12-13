@@ -29,6 +29,8 @@
 
 ![Usage analysis](docs/images/usage.png)
 
+![Request records](docs/images/requests.png)
+
 </details>
 
 ## Install

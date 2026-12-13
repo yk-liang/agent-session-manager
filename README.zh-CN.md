@@ -29,6 +29,8 @@
 
 ![用量统计分析](docs/images/usage.png)
 
+![请求记录](docs/images/requests.png)
+
 </details>
 
 ## 安装

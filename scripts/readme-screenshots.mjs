@@ -100,7 +100,7 @@ try {
   await mkdir(output, { recursive: true });
 
   async function capture(name) {
-    await page.mouse.move(0, 0);
+    await page.mouse.move(1200, 0);
     await page.evaluate(() => document.fonts.ready);
     const text = await page.locator('body').innerText();
     assert.doesNotMatch(text, /\/Users\/(?!demo\b)[^/\s]+|sk-[a-zA-Z0-9]{10,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}/, 'Unexpected private data in screenshot');
@@ -113,18 +113,26 @@ try {
   }
 
   await chooseAgent(page, 'codex');
-  await page.locator('.session-card', { hasText: '给笔记应用添加全文搜索' }).click();
+  await page.locator('.session-card', { hasText: '给笔记应用添加全文搜索' }).getByRole('button', { name: /展开 .* 的 2 个子会话/ }).click();
+  await page.locator('.session-card', { hasText: '检索现有索引结构与查询接口' }).waitFor();
+  await page.locator('.session-card', { hasText: '支持拼音首字母与模糊匹配' }).locator('.session-card-open').click();
   await page.locator('.markdown-body h2').waitFor();
   await capture('sessions');
 
   await page.getByRole('button', { name: '用量', exact: true }).click();
   await chooseAgent(page, 'all');
-  await page.getByRole('button', { name: '近 7 天', exact: true }).click();
+  await page.getByRole('button', { name: '近 30 天', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.usage-stat[data-metric="tokens"] > span')?.textContent === 'Token 用量');
   await page.locator('.usage-models tbody tr').first().waitFor();
   await page.setViewportSize({ width: 1664, height: 1040 });
-  await page.waitForFunction(() => document.querySelector('.usage-chart').clientWidth > 1400);
+  await page.waitForFunction(() => document.querySelector('.usage-chart').clientWidth > 1200);
   await capture('usage');
+
+  await page.getByRole('tab', { name: '请求记录', exact: true }).click();
+  await page.locator('.request-expand').first().waitFor();
+  await page.locator('.request-expand').first().click();
+  await page.locator('.request-detail').waitFor();
+  await capture('requests');
 
   await chooseAgent(page, 'codex');
   await page.getByRole('button', { name: '配置', exact: true }).click();
