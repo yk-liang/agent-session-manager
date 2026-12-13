@@ -111,7 +111,7 @@ pub(super) async fn launch(
                 NSString::from_str("-e"),
                 NSString::from_str("/bin/sh"),
                 NSString::from_str("-c"),
-                NSString::from_str(&format!("exec {}", crate::agents::shell_quote(&path))),
+                NSString::from_str(&format!("exec {}", asm_core::shell_quote(&path))),
             ]));
             workspace.openApplicationAtURL_configuration_completionHandler(
                 &app_url,

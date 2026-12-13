@@ -55,7 +55,7 @@ try {
   }
   assert.equal(requests, 2);
   async function verify(agent, directory) {
-    const result = await run('cargo', ['test', '--offline', '--locked', 'live_request_events_if_requested', '--', '--nocapture'], {
+    const result = await run('cargo', ['test', '-p', 'asm-core', '--offline', '--locked', 'live_request_events_if_requested', '--', '--nocapture'], {
       cwd: path.join(repo, 'src-tauri'), env: { ...process.env, ASM_REQUEST_LIVE_ROOT: directory, ASM_REQUEST_LIVE_AGENT: agent }, timeout: 180000,
     });
     assert.match(result.stdout, /1 passed/);

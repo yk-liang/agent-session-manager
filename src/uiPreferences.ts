@@ -1,7 +1,7 @@
 import { DEFAULT_CATALOG_FILTER } from "./catalogCache.ts";
 import { DEFAULT_WIDTHS, MIN_WIDTHS, type Panel, type PanelWidths } from "./panelLayout.ts";
 import { DEFAULT_VISIBILITY, type Visibility } from "./sessionContent.ts";
-import type { CatalogFilter } from "./types";
+import type { CatalogFilter, HostId } from "./types";
 import type { AnalysisDimension, TrendMetric } from "./usage/metrics";
 import type { UsagePeriod } from "./usage/range";
 import type { TrendGroup } from "./usage/trend";
@@ -26,6 +26,8 @@ export interface RequestSelection {
 export const defaultRequestSelection: RequestSelection = { model: null, project: null, status: null };
 
 interface UiPreferences {
+  host: HostId;
+  enabledRemoteHosts: string[];
   // Selecting all Agents in Usage does not replace the Agent used by Sessions and Configuration.
   agents: { local: string | null; usage: string };
   sessionList: CatalogFilter;
@@ -53,6 +55,9 @@ const record = (value: unknown): Record<string, unknown> =>
 const boolean = (value: unknown, fallback: boolean) => typeof value === "boolean" ? value : fallback;
 const stringOrNull = (value: unknown) => typeof value === "string" ? value : null;
 const agentId = (value: unknown): value is string => typeof value === "string" && /^[a-z][a-z0-9-]*$/.test(value);
+const remoteHost = (value: unknown): HostId => typeof value === "string" && value !== "" ? value : null;
+const hostList = (value: unknown): string[] =>
+  Array.isArray(value) ? [...new Set(value.map(remoteHost).filter(host => host !== null))] : [];
 const choice = <T>(value: unknown, fallback: T, choices: readonly T[]): T =>
   choices.find(item => item === value) ?? fallback;
 const metrics: readonly TrendMetric[] = ["tokens", "requests", "cost"];
@@ -78,6 +83,8 @@ function readPreferences(storage: StorageAccess): UiPreferences {
     (value): value is number => typeof value === "number" && Number.isFinite(value) && value >= MIN_WIDTHS[panel],
   ) ?? DEFAULT_WIDTHS[panel];
   return {
+    host: remoteHost(saved.host),
+    enabledRemoteHosts: hostList(saved.enabledRemoteHosts),
     terminal: choice(saved.terminal, "auto", terminalPreferences),
     agents: {
       local: agentId(agents.local) && agents.local !== "all" ? agents.local : null,

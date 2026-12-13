@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { catalogGroups, PROJECTLESS_GROUP } from "../../src/sessionGroups.ts";
-import { sessionKey } from "../../src/utils.ts";
+import { sessionKey, shortPath } from "../../src/utils.ts";
 
 test("temporary workspaces merge without losing same-ID sessions from different source directories", () => {
   const sessions = ["pytest-run-a", "pytest-run-b", "manual-project"].map(projectDir => ({
@@ -78,4 +78,11 @@ test("Qoder roots merge run directories while hints distinguish the same ID in d
   assert.deepEqual(byGroup.get(root.dirName), sessions.slice(0, 2));
   assert.deepEqual(byGroup.get(PROJECTLESS_GROUP), [sessions[2]]);
   assert.equal(JSON.stringify(sessions),before);
+});
+
+test("shortPath abbreviates paths under macOS, Linux and root home directories", () => {
+  assert.equal(shortPath("/Users/alice/work/app"), "~/work/app");
+  assert.equal(shortPath("/home/ubuntu/train-pipeline"), "~/train-pipeline");
+  assert.equal(shortPath("/root/projects/demo"), "~/projects/demo");
+  for (const path of ["/Users/alice", "/home/", "/root-other/app", "/var/log/app"]) assert.equal(shortPath(path), path);
 });

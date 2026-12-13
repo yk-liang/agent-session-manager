@@ -1,19 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import * as api from "./api";
 import { sessionKey } from "./utils";
-import type { ConversationSearchHit, SessionMeta } from "./types";
+import type { ConversationSearchHit, HostId, SessionMeta } from "./types";
 
 export function useConversationSearch(
+  host: HostId,
   agent: string | null,
   query: string,
   sessions: SessionMeta[],
   enabled: boolean,
 ) {
   const [retryKey, setRetryKey] = useState(0);
-  // 状态绑定到不可变的查询上下文，旧 Agent、项目或关键词的结果不参与当前列表。
+  // 状态绑定到不可变的查询上下文，旧主机、Agent、项目或关键词的结果不参与当前列表。
   const context = useMemo(
-    () => ({ agent, query: query.trim(), sessions, enabled, retryKey }),
-    [agent, query, sessions, enabled, retryKey],
+    () => ({ host, agent, query: query.trim(), sessions, enabled, retryKey }),
+    [host, agent, query, sessions, enabled, retryKey],
   );
   const [state, setState] = useState<{
     context: typeof context;
@@ -30,7 +31,7 @@ export function useConversationSearch(
     const timer = window.setTimeout(() => {
       started = true;
       void api
-        .searchConversations(agent, context.query, sessions, abort.signal)
+        .searchConversations(agent, context.query, sessions, abort.signal, host)
         .then((result) => {
           if (!abort.signal.aborted)
             setState({
@@ -55,9 +56,9 @@ export function useConversationSearch(
     return () => {
       abort.abort();
       window.clearTimeout(timer);
-      if (started) void api.cancelConversationSearch().catch(() => {});
+      if (started) void api.cancelConversationSearch(host).catch(() => {});
     };
-  }, [context, enabled, agent, sessions]);
+  }, [context, enabled, host, agent, sessions]);
 
   const current = state?.context === context ? state : null;
   const hits = useMemo(

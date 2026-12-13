@@ -61,7 +61,7 @@ function message(text: string, loading = false) {
 }
 
 function usePayload(block?: ContentBlock, enabled = true) {
-  const { payloads } = useContext(DetailState);
+  const { payloads, host } = useContext(DetailState);
   const token = block?.deferred;
   const [loaded, setLoaded] = useState<{ token: string; value?: ContentBlock; error?: string }>();
   const [attempt, setAttempt] = useState(0);
@@ -69,7 +69,7 @@ function usePayload(block?: ContentBlock, enabled = true) {
   useEffect(() => {
     if (!token || !enabled) return;
     let active = true;
-    const request = payloads.get(token) ?? readToolPayload(token);
+    const request = payloads.get(token) ?? readToolPayload(token, host);
     payloads.set(token, request);
     void request.then(value => {
       if (active) setLoaded({ token, value });
@@ -78,7 +78,7 @@ function usePayload(block?: ContentBlock, enabled = true) {
       if (active) setLoaded({ token, error: String(error) });
     });
     return () => { active = false; };
-  }, [token, payloads, attempt, enabled]);
+  }, [token, payloads, host, attempt, enabled]);
 
   const current = loaded?.token === token ? loaded : undefined;
   return {

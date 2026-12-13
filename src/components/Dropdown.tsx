@@ -4,16 +4,17 @@ import UiIcon from "./UiIcon";
 import SearchField from "./SearchField";
 import useDismiss from "./useDismiss";
 
-interface Option {
+export interface DropdownOption {
   id: string;
   name: string;
   icon?: ReactNode;
   count?: number | null;
+  status?: { tone?: "success" | "warning" | "error"; label: string };
 }
 
 interface Props {
   label: string;
-  options: Option[];
+  options: DropdownOption[];
   value: string | null;
   onChange: (id: string) => void;
   onOpen?: () => void;
@@ -27,6 +28,22 @@ interface Props {
   compact?: boolean;
   /** title：无边框的标题行，随容器截断；icon：只显示选中项图标，选单向右弹出。 */
   variant?: "field" | "title" | "icon";
+}
+
+function optionSummary(option: DropdownOption) {
+  return option.status ? `${option.name}（${option.status.label}）` : option.name;
+}
+
+function optionIcon(option?: DropdownOption, fallback?: ReactNode) {
+  const icon = option?.icon ?? fallback;
+  if (!icon) return null;
+  if (!option?.status?.tone) return icon;
+  return (
+    <span className="dropdown-icon">
+      {icon}
+      <span className="dropdown-status-dot" data-tone={option.status.tone} aria-hidden="true" />
+    </span>
+  );
 }
 
 function positionMenu(button: HTMLButtonElement, menu: HTMLDivElement, beside: boolean) {
@@ -174,17 +191,20 @@ export default function Dropdown({ label, options, value, onChange, onOpen, coun
     }
   };
 
+  const triggerLabel = selected?.status ? `${label}：${optionSummary(selected)}` : label;
+  const triggerTitle = selected?.status ? optionSummary(selected) : variant === "icon" ? selected?.name ?? placeholder : undefined;
+
   return <div className={className ? `dropdown ${className}` : "dropdown"} data-variant={variant} ref={root}>
-    <button ref={trigger} type="button" className={compact ? "dropdown-trigger btn-sm" : "dropdown-trigger"} role="combobox" aria-label={label}
+    <button ref={trigger} type="button" className={compact ? "dropdown-trigger btn-sm" : "dropdown-trigger"} role="combobox" aria-label={triggerLabel}
       value={value ?? ""} disabled={unavailable} aria-haspopup="listbox" aria-expanded={open}
       aria-controls={open ? listId : undefined} aria-activedescendant={searchLabel ? undefined : activeDescendant}
-      title={variant === "icon" ? selected?.name ?? placeholder : undefined}
+      title={triggerTitle}
       onKeyDown={onKeyDown} onMouseDown={event => { if (open) event.preventDefault(); }}
       onClick={() => { if (open) close(); else show(); }}>
-      {selected?.icon ?? (variant === "icon" && <UiIcon icon={ChevronsUpDown} />)}
+      {optionIcon(selected, variant === "icon" && <UiIcon icon={ChevronsUpDown} />)}
       {variant !== "icon" && <>
         <span className="dropdown-value">
-          <span title={selected?.name}>{selected?.name ?? placeholder}</span>
+          <span title={triggerTitle ? undefined : selected?.name}>{selected?.name ?? placeholder}</span>
           {variant === "field" && !fill && options.map(option => <span key={option.id} className="dropdown-sizer" aria-hidden="true">{option.name}</span>)}
         </span>
         <UiIcon icon={variant === "title" ? ChevronsUpDown : ChevronDown} className="dropdown-chevron" />
@@ -198,11 +218,12 @@ export default function Dropdown({ label, options, value, onChange, onOpen, coun
       <div ref={list} id={listId} className="dropdown-options" role="listbox" aria-label={label}>
         {visible.map(option => <button key={option.id} type="button" role="option" id={optionId(option.id)} value={option.id}
           className="dropdown-option" tabIndex={-1} aria-selected={option.id === value} data-active={option.id === active?.id}
-          aria-label={countUnit ? option.name : undefined}
+          aria-label={option.status ? optionSummary(option) : countUnit ? option.name : undefined}
           aria-description={countUnit ? option.count == null ? "数量暂不可用" : `${option.count} ${countUnit}` : undefined}
+          title={option.status ? optionSummary(option) : undefined}
           onMouseDown={event => event.preventDefault()} onPointerMove={() => setActiveId(option.id)} onClick={() => choose(option.id)}>
-          {option.icon}
-          <span className="dropdown-option-label" onMouseEnter={({ currentTarget }) => {
+          {optionIcon(option)}
+          <span className="dropdown-option-label" onMouseEnter={option.status ? undefined : ({ currentTarget }) => {
             const { scrollWidth, clientWidth } = currentTarget;
             if (scrollWidth > clientWidth) currentTarget.title = option.name;
             else currentTarget.removeAttribute("title");

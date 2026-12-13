@@ -66,7 +66,7 @@ try {
   };
   await openSettings();
   assert.equal(await selector.locator('.dropdown-value > span').first().textContent(), '自动（当前：Terminal）');
-  assert.equal(await settings.locator('p, .notice').count(), 0, 'normal settings need no explanatory text below the selector');
+  assert.equal(await settings.locator('.settings-terminal').locator('p, .notice').count(), 0, 'normal settings need no explanatory text below the selector');
   await chooseOption(page, label, 'ghostty');
   await settings.getByRole('button', { name: '关闭', exact: true }).click();
   await page.reload();

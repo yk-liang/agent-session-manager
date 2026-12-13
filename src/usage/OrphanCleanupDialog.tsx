@@ -4,7 +4,7 @@ import { CheckboxField } from "../components/Checkbox";
 import Dropdown from "../components/Dropdown";
 import Modal from "../components/Modal";
 import Notice from "../components/Notice";
-import type { AgentInfo } from "../types";
+import type { AgentInfo, HostId } from "../types";
 
 const maxDays = 0xffff_ffff;
 const ranges = [
@@ -14,13 +14,14 @@ const ranges = [
 ];
 
 interface Props {
+  host: HostId;
   agents: AgentInfo[];
   agent: string;
   onComplete: (removed: number) => void;
   onCancel: () => void;
 }
 
-export default function OrphanCleanupDialog({ agents, agent, onComplete, onCancel }: Props) {
+export default function OrphanCleanupDialog({ host, agents, agent, onComplete, onCancel }: Props) {
   const [selected, setSelected] = useState(() => agents.filter(a => agent === "all" || a.id === agent).map(a => a.id));
   const [range, setRange] = useState("all");
   const [customDays, setCustomDays] = useState("");
@@ -35,7 +36,7 @@ export default function OrphanCleanupDialog({ agents, agent, onComplete, onCance
     setBusy(true);
     setError("");
     try {
-      onComplete(await clearOrphanRequests(selected, days));
+      onComplete(await clearOrphanRequests(selected, days, host));
     } catch (error) {
       setError(String(error));
       setBusy(false);

@@ -3,7 +3,9 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Sidebar, { type Page } from "./components/Sidebar";
 import ProjectList from "./components/ProjectList";
+import HostSwitcher from "./components/HostSwitcher";
 import AgentSwitcher from "./components/AgentSwitcher";
+import RemoteHostStatusPanel from "./components/RemoteHostStatusPanel";
 import SessionList from "./components/SessionList";
 import SessionDetailView from "./components/SessionDetail";
 import SessionDeleteDialog, { type SessionDeletion, type SessionDeleteTarget } from "./components/SessionDeleteDialog";
@@ -23,10 +25,11 @@ import { useConversationSearch } from "./useConversationSearch";
 import { catalogGroups } from "./sessionGroups";
 import { QODER_CN, sessionAgentId, sessionAgents } from "./sessionSources";
 import { useSessionCatalog, useSessionCounts } from "./useSessionCatalog";
+import { useRemoteHosts } from "./useRemoteHosts";
 import { catalogFilterFor, DEFAULT_CATALOG_FILTER } from "./catalogCache";
 import { useUiPreference } from "./useUiPreference";
 import type { SessionReading } from "./sessionContent";
-import type { AgentInfo, CatalogFilter, ConfigActivity, ConversationSearchTarget, EmptySessionCandidate, SessionDeleteFailure, SessionDetail, SessionMeta } from "./types";
+import type { AgentInfo, CatalogFilter, ConfigActivity, ConversationSearchTarget, EmptySessionCandidate, HostId, SessionDeleteFailure, SessionDetail, SessionMeta } from "./types";
 
 const NO_SESSIONS: SessionMeta[] = [];
 const NO_AGENTS: AgentInfo[] = [];
@@ -48,8 +51,20 @@ type DeletionRequest = SessionDeletion | { mode: "empty"; agent: AgentInfo; sess
 
 export default function App() {
   const [page, setPage] = useState<Page>("sessions");
-  const [detectedAgents, setAgents] = useState<AgentInfo[] | null>(null);
-  const agents = detectedAgents ?? NO_AGENTS;
+  const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const showToast = useCallback((msg: string, error = false) => {
+    setToast({ msg, error });
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3000);
+  }, []);
+  const onRemoteError = useCallback((msg: string) => showToast(msg, true), [showToast]);
+  const remote = useRemoteHosts(onRemoteError);
+  const { activeHost, enabledHosts, statuses, currentStatus, connectionId, hostConnected, showingRemoteStatus, showDisconnectBanner } = remote;
+  const [terminalPreference] = useUiPreference("terminal");
+  const [detectedAgents, setAgents] = useState<{ host: HostId; agents: AgentInfo[] } | null>(null);
+  const agentsForHost = detectedAgents?.host === activeHost ? detectedAgents.agents : null;
+  const agents = agentsForHost ?? NO_AGENTS;
   const [preferredAgents, setPreferredAgents] = useUiPreference("agents");
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useUiPreference("sidebarCollapsed");
@@ -72,8 +87,6 @@ export default function App() {
   const deleteRun = useRef(0);
   const batchDeleteProgress = operation?.kind === "delete" ? operation.progress : null;
   const sessionActionsBusy = operation !== null;
-  const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
-  const toastTimer = useRef<number | undefined>(undefined);
   const detailRequestGeneration = useRef(0);
   const closeSessionDetail = useCallback(() => {
     detailRequestGeneration.current++;
@@ -88,12 +101,6 @@ export default function App() {
   const onConfigActivity = useCallback((activity: ConfigActivity) => {
     configActivityRef.current = activity;
     setConfigActivity((current) => current.dirty === activity.dirty && current.busy === activity.busy ? current : activity);
-  }, []);
-
-  const showToast = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
-    window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
 
   useEffect(() => {
@@ -125,17 +132,18 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!hostConnected) return;
     let active = true;
     api
-      .listAgents()
-      .then(list => { if (active) setAgents(list); })
+      .listAgents(activeHost)
+      .then(list => { if (active) setAgents({ host: activeHost, agents: list }); })
       .catch((e) => {
         if (!active) return;
-        setAgents(NO_AGENTS);
+        setAgents(current => current?.host === activeHost ? current : { host: activeHost, agents: NO_AGENTS });
         showToast(String(e), true);
       });
     return () => { active = false; };
-  }, [showToast]);
+  }, [activeHost, hostConnected, connectionId, showToast]);
 
   const availableAgents = useMemo(() => agents.filter(agent => agent.installed), [agents]);
   const sessionOptions = useMemo(() => sessionAgents(availableAgents), [availableAgents]);
@@ -157,10 +165,11 @@ export default function App() {
   );
   const { includeArchived } = catalogFilter;
   const onWatchError = useCallback(() => showToast("会话可能无法自动更新。切回应用可重试。", true), [showToast]);
+  const catalogActive = page === "sessions" && !showingRemoteStatus;
   const { cache: catalogCache, catalog, loading, refreshing, error: catalogError, refresh: refreshCatalog } = useSessionCatalog(
-    currentAgent, catalogFilter, page === "sessions", sessionActionsBusy || batchMode, onWatchError,
+    activeHost, currentAgent, catalogFilter, catalogActive, sessionActionsBusy || batchMode || !hostConnected, onWatchError, connectionId,
   );
-  const sessionCounts = useSessionCounts(sessionOptions, filter, catalogCache, selectedAgent, catalogFilter);
+  const sessionCounts = useSessionCounts(activeHost, sessionOptions, filter, catalogCache, selectedAgent, catalogFilter);
   const [requestCounts, setRequestCounts] = useState<ReadonlyMap<string, number | null>>(() => new Map());
   const catalogWarnings = catalog.warnings;
   const batchBusy = loading || refreshing;
@@ -196,6 +205,28 @@ export default function App() {
     setSearch(next);
   };
 
+  // 主机切换前同步清空视图，避免旧主机的正文或晚到响应出现在新主机下。
+  const resetHostView = () => {
+    closeSessionDetail();
+    setSelectedProject(null);
+    setSearch("");
+    setBatchMode(false);
+    setCheckedSessionKeys(new Set());
+    setBatchFailures([]);
+    setExpandedSessions(new Set());
+    setRequestReveal(DEFAULT_CATALOG_FILTER);
+    setRequestCounts(new Map());
+    setOperation(null);
+  };
+
+  const selectHost = (nextHost: HostId) => {
+    if (nextHost === activeHost || sessionActionsBusy || mutationRunning.current) return;
+    protectConfig(() => {
+      resetHostView();
+      remote.setActiveHost(nextHost);
+    }, "切换主机");
+  };
+
   const selectAgent = (id: string) => {
     if (sessionActionsBusy || mutationRunning.current || id === (page === "usage" ? usageAgent : selectedAgent)) return;
     const source = availableAgents.find(agent => (page === "sessions" ? sessionAgentId(agent.id) : agent.id) === id);
@@ -225,7 +256,7 @@ export default function App() {
     setCheckedSessionKeys(new Set());
   }, [sidebarGroups, selectedProject, loading, sessionActionsBusy, page, closeSessionDetail]);
   const query = search.trim();
-  const contentSearch = useConversationSearch(selectedAgent, query, scopedSessions, page === "sessions" && !loading);
+  const contentSearch = useConversationSearch(activeHost, selectedAgent, query, scopedSessions, catalogActive && !loading);
 
   const filtered = useMemo(() => {
     const q = query.toLowerCase();
@@ -336,7 +367,7 @@ export default function App() {
       }));
     }
     try {
-      const d = await api.readSession(s.sourceId ?? agentId, s.projectDir, s.sessionId);
+      const d = await api.readSession(s.sourceId ?? agentId, s.projectDir, s.sessionId, activeHost);
       if (generation !== detailRequestGeneration.current) return;
       catalogCache.setReadError(agentId, s, null);
       if (refresh) {
@@ -441,7 +472,7 @@ export default function App() {
     mutationRunning.current = true;
     setOperation({ kind: "archive" });
     try {
-      const result = await api.setSessionArchived(currentAgent.id, session, archived);
+      const result = await api.setSessionArchived(currentAgent.id, session, archived, activeHost);
       const changed = result?.changed ?? [{ session, archived }];
       const targetKey = sessionKey(session);
       catalogCache.setArchived(currentAgent.id, changed.map(change => ({
@@ -502,8 +533,8 @@ export default function App() {
           setOperation(current => current?.kind === "delete" ? { kind: "delete", progress: { completed, total } } : current);
         }
       };
-      const result = await (request.mode === "empty" ? api.deleteEmptySessions(agent.id, request.sessions, onProgress)
-        : api.deleteSessions(agent.id, targets, onProgress))
+      const result = await (request.mode === "empty" ? api.deleteEmptySessions(agent.id, request.sessions, onProgress, activeHost)
+        : api.deleteSessions(agent.id, targets, onProgress, activeHost))
         .catch(error => ({ removed: [], failures: targets.map(session => ({ session, error: String(error) })) }));
       const requested = new Map(targets.map(session => [sessionKey(session), session]));
       const failures = result.failures.flatMap(({ session, error }) => {
@@ -539,28 +570,65 @@ export default function App() {
     }
   };
 
-  return <TerminalActionsProvider blocked={sessionActionsBusy || configActivity.busy} toast={showToast}>
+  const setHostEnabled = (host: string, enabled: boolean) => {
+    const apply = () => remote.toggleHostEnabled(host, enabled);
+    if (enabled || host !== activeHost) apply();
+    else protectConfig(() => { resetHostView(); apply(); }, "停用当前主机");
+  };
+
+  const remoteStatus = (showingRemoteStatus || showDisconnectBanner) && currentStatus ? (
+    <RemoteHostStatusPanel
+      layout={showingRemoteStatus ? "panel" : "banner"}
+      status={currentStatus}
+      busy={remote.actionBusy}
+      onLogin={() => void remote.login(currentStatus.host, terminalPreference)}
+      onCancelLogin={() => void remote.cancelLogin(currentStatus.host)}
+      onRetry={() => remote.connect(currentStatus.host)}
+    />
+  ) : null;
+
+  return <TerminalActionsProvider
+    host={activeHost}
+    blocked={sessionActionsBusy || configActivity.busy}
+    toast={showToast}
+    remoteHosts={{
+      sshHosts: remote.sshHosts,
+      sshHostsError: remote.sshHostsError,
+      enabledHosts,
+      refresh: remote.refreshSshHosts,
+      setEnabled: setHostEnabled,
+    }}
+  >
     <div className="app" inert={batchDeleteProgress !== null}>
       <ResizableLayout
         sidebarCollapsed={sidebarCollapsed}
         sidebar={<Sidebar
           collapsed={sidebarCollapsed}
           onToggle={() => setSidebarCollapsed(value => !value)}
+          hostSwitcher={enabledHosts.length > 0 ? <HostSwitcher
+            hosts={enabledHosts}
+            value={activeHost}
+            statuses={statuses}
+            disabled={sessionActionsBusy || (page === "config" && configActivity.busy)}
+            collapsed={sidebarCollapsed}
+            onChange={selectHost}
+          /> : undefined}
           agentSwitcher={<AgentSwitcher collapsed={sidebarCollapsed}
-            agents={page === "sessions" ? sessionOptions : availableAgents} value={page === "usage" ? usageAgent : selectedAgent} allowAll={page === "usage"}
+            agents={page === "sessions" ? sessionOptions : availableAgents} value={page === "usage" ? usageAgent : selectedAgent} allowAll={page === "usage" && !showingRemoteStatus}
             counts={page === "usage" ? requestCounts : page === "sessions" ? sessionCounts.counts : undefined}
             onOpen={page === "sessions" ? sessionCounts.refresh : undefined}
+            placeholder={showingRemoteStatus ? "选择 Agent" : activeHost !== null ? "未找到 Agent 数据" : undefined}
             disabled={sessionActionsBusy || (page === "config" && configActivity.busy)} onChange={selectAgent} />}
           page={page}
-          configAvailable={availableAgents.length > 0}
+          configAvailable={showingRemoteStatus || availableAgents.length > 0}
           navigationDisabled={sessionActionsBusy}
           onNavigate={navigate}
-          dataDir={page !== "usage" && directoryAgent?.dataDir ? {
+          dataDir={activeHost === null && page !== "usage" && directoryAgent?.dataDir ? {
             agentName: directoryAgent.displayName,
             open: () => api.openDataDir(directoryAgent.id).catch((e) => showToast(`无法打开数据目录：${e}`, true)),
           } : undefined}
         >
-          {page === "sessions" && <ProjectList
+          {page === "sessions" && !showingRemoteStatus && <ProjectList
             selectedAgent={selectedAgent}
             projects={sidebarGroups}
             selected={selectedProject}
@@ -570,8 +638,9 @@ export default function App() {
             catalogIncomplete={!!catalogError || catalogWarnings.length > 0}
           />}
         </Sidebar>}
-        sessionList={page === "sessions" ? <SessionList
-          scopeKey={JSON.stringify([selectedAgent, selectedProject, catalogFilter])}
+        sessionList={page === "sessions" && !showingRemoteStatus ? <SessionList
+          host={activeHost}
+          scopeKey={JSON.stringify([activeHost, selectedAgent, selectedProject, catalogFilter])}
           rows={sessionRows}
           expanded={expanded}
           onToggleChildren={toggleChildren}
@@ -614,23 +683,27 @@ export default function App() {
           displayRoots={groupHints}
         /> : undefined}
       >
-        {page === "config" ? (
+        {remoteStatus}
+        {showingRemoteStatus ? null : page === "config" ? (
           selectedAgent ? (
             <ConfigPanel
-              key={selectedAgent}
+              key={JSON.stringify([activeHost, selectedAgent])}
+              host={activeHost}
               agent={selectedAgent}
               displayName={currentAgent?.displayName ?? selectedAgent}
               refreshKey={configRefreshKey}
+              connectionId={connectionId}
               onRetry={() => protectConfig(() => setConfigRefreshKey(key => key + 1), "重新读取配置")}
               toast={showToast}
               onActivityChange={onConfigActivity}
             />
           ) : <div className="placeholder">选择 Agent 以查看配置</div>
         ) : page === "usage" ? (
-          detectedAgents === null ? <div className="placeholder">正在读取 Agent…</div>
-            : <UsagePanel agents={agents} agent={usageAgent} onRequestCounts={setRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />
+          agentsForHost === null ? <div className="placeholder">正在读取 Agent…</div>
+            : <UsagePanel key={JSON.stringify(activeHost)} host={activeHost} agents={agents} agent={usageAgent} connectionId={connectionId} onRequestCounts={setRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />
         ) : selectedDetail && detailAgent && loadedSession ? (
           <SessionDetailView
+            host={activeHost}
             detail={selectedDetail}
             reading={loadedSession.reading}
             agent={detailAgent}
@@ -668,6 +741,7 @@ export default function App() {
         onCancel={() => setOperation(current => current?.kind === "confirmDelete" ? null : current)}
       />}
       {operation?.kind === "previewEmpty" && <EmptySessionCleanupDialog
+        host={activeHost}
         agent={operation.agent} project={operation.project} scopeLabel={operation.scopeLabel}
         onConfirm={sessions => void executeDeletion({ mode: "empty", agent: operation.agent, sessions })}
         onCancel={() => setOperation(current => current?.kind === "previewEmpty" ? null : current)}

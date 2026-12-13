@@ -30,6 +30,8 @@ test('legacy Markdown and panel widths survive the first write and a subsequent 
 
 test('invalid values fall back independently; a blank project remains a valid filter', () => {
   const disk = storage({ [key]: JSON.stringify({
+    host: '',
+    enabledRemoteHosts: ['s1', '', 7, 's1', 's2'],
     agents: { local: 'all', usage: 12 },
     sessionList: { includeEmpty: true, includeArchived: 'true' },
     conversation: { context: true, thinking: 0 },
@@ -39,6 +41,8 @@ test('invalid values fall back independently; a blank project remains a valid fi
     requestFilters: { codex: { model: false, project: '', status: 'not-a-status' }, all: { model: 'demo', status: 'failed' } },
   }) });
   const prefs = createUiPreferenceStore(disk);
+  assert.equal(prefs.get('host'), null);
+  assert.deepEqual(prefs.get('enabledRemoteHosts'), ['s1', 's2']);
   assert.deepEqual(prefs.get('agents'), { local: null, usage: 'all' });
   assert.deepEqual(prefs.get('sessionList'), { includeEmpty: true, includeArchived: false });
   assert.deepEqual(prefs.get('conversation'), { tool: true, thinking: true, context: true, markdown: false });

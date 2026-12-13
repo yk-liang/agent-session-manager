@@ -1,3 +1,14 @@
+export type HostId = string | null;
+
+export interface RemoteHostStatus {
+  host: string;
+  state: "idle" | "connecting" | "connected" | "waitingLogin" | "needsLogin" | "unreachable";
+  phase?: "deploying";
+  error?: string;
+  reconnecting: boolean;
+  connectionId?: number;
+}
+
 export interface AgentInfo {
   id: string;
   displayName: string;

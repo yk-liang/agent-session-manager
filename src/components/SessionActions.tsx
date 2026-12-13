@@ -1,12 +1,13 @@
 import { Archive, ArchiveRestore, Copy, Terminal, Trash2, type LucideIcon } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "../api";
-import type { AgentInfo, SessionMeta } from "../types";
+import type { AgentInfo, HostId, SessionMeta } from "../types";
 import { canDeleteSession, displaySessionId } from "../utils";
 import UiIcon from "./UiIcon";
 import { useResumeInTerminal } from "./TerminalActionsProvider";
 
 interface Props {
+  host: HostId;
   agent: AgentInfo;
   session: SessionMeta;
   onRequestDelete: (session: SessionMeta) => void;
@@ -16,7 +17,7 @@ interface Props {
   disabled: boolean;
 }
 
-export default function SessionActions({ agent, session, onRequestDelete, onToggleArchive, toast, compact = false, disabled }: Props) {
+export default function SessionActions({ host, agent, session, onRequestDelete, onToggleArchive, toast, compact = false, disabled }: Props) {
   const resume = useResumeInTerminal();
   const canResume = agent.supportsResume !== false && !session.archived && session.hasTranscript && !session.subagent && (session.codex?.canResume ?? true)
     && (!agent.resumeEntrypoint || session.entrypoint === agent.resumeEntrypoint);
@@ -25,7 +26,7 @@ export default function SessionActions({ agent, session, onRequestDelete, onTogg
 
   const copyResume = async () => {
     try {
-      const command = await api.resumeCommand(agent.id, session.sessionId);
+      const command = await api.resumeCommand(agent.id, session.sessionId, false, host);
       if (!command) {
         toast("该 Agent 不支持恢复会话", true);
         return;

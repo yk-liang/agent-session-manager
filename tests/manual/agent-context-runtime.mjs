@@ -106,7 +106,7 @@ try {
   const logs = dir => readdirSync(dir, { recursive: true }).filter(name => name.endsWith('.jsonl')).map(name => path.join(dir, name));
   const claudeLogs = logs(path.join(claudeConfig, 'projects')), piLogs = logs(path.join(piConfig, 'sessions'));
   assert.equal(claudeLogs.length, 1); assert.equal(piLogs.length, 1);
-  const checked = await run('cargo', ['test', '--offline', '--locked', 'context_visibility_actual_', '--', '--test-threads=1'], {
+  const checked = await run('cargo', ['test', '-p', 'asm-core', '--offline', '--locked', 'context_visibility_actual_', '--', '--test-threads=1'], {
     cwd: path.join(repo, 'src-tauri'), timeout: 180000,
     env: { ...process.env, ASM_FAMILY_CONTEXT_LIVE: claudeLogs[0], ASM_PI_CONTEXT_LIVE: piLogs[0], ASM_AGENT_CONTEXT_EXPORT: exported },
   });

@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import Notice from "./Notice";
 import UiIcon from "./UiIcon";
-import type { ConfigValidation, WorkspaceFile } from "../types";
+import type { ConfigValidation, HostId, WorkspaceFile } from "../types";
 import * as api from "../api";
 
 interface FileProps {
+  host: HostId;
   file: WorkspaceFile;
   agent: string;
+  connectionId: number;
   disabled: boolean;
   onSaved: (key: string, content: string) => Promise<void>;
   onDirtyChange: (key: string, dirty: boolean) => void;
@@ -15,8 +17,10 @@ interface FileProps {
 }
 
 export default function ConfigFileEditor({
+  host,
   file,
   agent,
+  connectionId,
   disabled,
   onSaved,
   onDirtyChange,
@@ -47,7 +51,7 @@ export default function ConfigFileEditor({
     setChecking(true);
     const timer = window.setTimeout(() => {
       api
-        .validateConfigContent(agent, file.key, draft)
+        .validateConfigContent(agent, file.key, draft, host)
         .then((result) => {
           if (gen === validationGen.current) setValidation(result);
         })
@@ -66,7 +70,7 @@ export default function ConfigFileEditor({
       window.clearTimeout(timer);
       validationGen.current++;
     };
-  }, [agent, file.key, editing, draft]);
+  }, [host, agent, file.key, editing, draft, connectionId]);
 
   useEffect(
     () => () => onDirtyChange(file.key, false),
@@ -102,6 +106,7 @@ export default function ConfigFileEditor({
         file.key,
         draft,
         baseline.current.revision,
+        host,
       );
       onDirtyChange(file.key, false);
       setEditing(false);

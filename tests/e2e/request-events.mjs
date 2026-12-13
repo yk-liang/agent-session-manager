@@ -16,7 +16,7 @@ const dir = mkdtempSync(path.join(tmpdir(), 'asm-events-browser-'));
 let browser;
 try {
   const exported = path.join(dir, 'events.json');
-  const run = await promisify(execFile)('cargo', ['test', '--offline', '--locked', 'export_request_events_fixture_if_requested', '--', '--nocapture'], {
+  const run = await promisify(execFile)('cargo', ['test', '-p', 'asm-core', '--offline', '--locked', 'export_request_events_fixture_if_requested', '--', '--nocapture'], {
     cwd: path.resolve('src-tauri'), env: { ...process.env, ASM_REQUEST_EVENTS_EXPORT: exported }, timeout: 180000,
   });
   assert.match(run.stdout, /1 passed/);

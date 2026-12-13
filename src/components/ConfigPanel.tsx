@@ -14,14 +14,17 @@ import type {
   ConfigChangeKind,
   ConfigChangePreview,
   ConfigWorkspace,
+  HostId,
   ProfileSummary,
 } from "../types";
 import * as api from "../api";
 
 interface Props {
+  host: HostId;
   agent: string;
   displayName: string;
   refreshKey: number;
+  connectionId: number;
   onRetry: () => void;
   toast: (msg: string, isError?: boolean) => void;
   onActivityChange: (activity: ConfigActivity) => void;
@@ -30,9 +33,11 @@ interface Props {
 const dateLabel = (value: number) => new Date(value).toLocaleString("zh-CN");
 
 export default function ConfigPanel({
+  host,
   agent,
   displayName,
   refreshKey,
+  connectionId,
   onRetry,
   toast,
   onActivityChange,
@@ -89,7 +94,7 @@ export default function ConfigPanel({
       const gen = ++workspaceRequestGeneration.current;
       setLoading(true);
       try {
-        const result = await api.getConfigWorkspace(agent);
+        const result = await api.getConfigWorkspace(agent, host);
         if (gen !== workspaceRequestGeneration.current) return false;
         setWorkspace(result);
         setLoadFailed(false);
@@ -108,7 +113,7 @@ export default function ConfigPanel({
         if (gen === workspaceRequestGeneration.current) setLoading(false);
       }
     },
-    [agent],
+    [agent, host],
   );
 
   useEffect(() => {
@@ -117,6 +122,13 @@ export default function ConfigPanel({
       workspaceRequestGeneration.current++;
     };
   }, [reload, refreshKey]);
+
+  const appliedConnectionId = useRef(connectionId);
+  useEffect(() => {
+    if (connectionId === appliedConnectionId.current) return;
+    appliedConnectionId.current = connectionId;
+    void reload(false).then(loaded => { if (loaded) setNotice(null); });
+  }, [reload, connectionId]);
 
   const onFileSaved = useCallback(
     async (key: string, content: string) => {
@@ -154,7 +166,7 @@ export default function ConfigPanel({
     if (!workspace || !profileName.trim() || disabled || dirty) return;
     setBusy(true);
     try {
-      await api.saveProfile(agent, profileName.trim(), workspace.revision);
+      await api.saveProfile(agent, profileName.trim(), workspace.revision, host);
       setNotice(null);
       toast(`方案「${profileName.trim()}」已保存`);
       setProfileName("");
@@ -172,7 +184,7 @@ export default function ConfigPanel({
     setBusy(true);
     setPreviewError(null);
     try {
-      setPreview(await api.previewConfigChange(agent, kind, target));
+      setPreview(await api.previewConfigChange(agent, kind, target, host));
     } catch (e) {
       if (preview) setPreviewError(String(e));
       else setNotice({ text: String(e), error: true });
@@ -185,7 +197,7 @@ export default function ConfigPanel({
     if (!preview || working || dirty || previewError) return;
     setBusy(true);
     try {
-      await api.applyConfigChange(agent, preview);
+      await api.applyConfigChange(agent, preview, host);
       setPreview(null);
       const refreshed = await reload(true);
       setNotice(
@@ -205,7 +217,7 @@ export default function ConfigPanel({
     if (!deleteTarget || working) return;
     setBusy(true);
     try {
-      await api.deleteProfile(agent, deleteTarget.name);
+      await api.deleteProfile(agent, deleteTarget.name, host);
       setDeleteTarget(null);
       await reload();
     } catch (e) {
@@ -444,8 +456,10 @@ export default function ConfigPanel({
         {workspace.files.map((file) => (
           <FileEditor
             key={`${editorEpoch}:${file.key}`}
+            host={host}
             file={file}
             agent={agent}
+            connectionId={connectionId}
             disabled={disabled}
             onSaved={onFileSaved}
             onDirtyChange={onDirtyChange}
