@@ -6,6 +6,7 @@ import * as api from "../api";
 import { terminalNames, terminalPreferences, type TerminalOptions } from "../terminal";
 import type { SessionMeta } from "../types";
 import { useUiPreference } from "../useUiPreference";
+import { CheckboxField } from "./Checkbox";
 import Dropdown from "./Dropdown";
 import Modal from "./Modal";
 import Notice from "./Notice";
@@ -13,8 +14,17 @@ import Notice from "./Notice";
 const ResumeInTerminal = createContext<(agent: string, session: SessionMeta, fork: boolean) => void>(() => {});
 export const useResumeInTerminal = () => useContext(ResumeInTerminal);
 
-function TerminalSettings({ onClose }: { onClose: () => void }) {
+function AppSettings({
+  currentVersion,
+  onCheckUpdates,
+  onClose,
+}: {
+  currentVersion: string;
+  onCheckUpdates: () => void;
+  onClose: () => void;
+}) {
   const [preference, setPreference] = useUiPreference("terminal");
+  const [updates, setUpdates] = useUiPreference("updates");
   const [options, setOptions] = useState<TerminalOptions>();
   const [queryFailed, setQueryFailed] = useState(false);
   useEffect(() => {
@@ -40,14 +50,37 @@ function TerminalSettings({ onClose }: { onClose: () => void }) {
       </div>
       {queryFailed && <Notice tone="error">无法查询终端</Notice>}
       {unavailable && <Notice>{terminalNames[preference]} 不可用</Notice>}
+      <div className="settings-divider" />
+      <div className="settings-field">
+        <CheckboxField
+          label="自动检查更新"
+          checked={updates.autoCheck}
+          onChange={autoCheck => setUpdates(current => ({ ...current, autoCheck }))}
+        />
+        <div className="settings-update-actions">
+          {currentVersion && <span className="settings-version">v{currentVersion}</span>}
+          <button
+            type="button"
+            className="btn-sm"
+            onClick={() => {
+              onClose();
+              onCheckUpdates();
+            }}
+          >
+            立即检查更新
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }
 
 type LaunchFailure = { message: string; agent: string; sessionId: string; fork: boolean };
 
-export default function TerminalActionsProvider({ blocked, toast, children }: {
+export default function TerminalActionsProvider({ blocked, currentVersion, onCheckUpdates, toast, children }: {
   blocked: boolean;
+  currentVersion: string;
+  onCheckUpdates: () => void;
   toast: (message: string, error?: boolean) => void;
   children: ReactNode;
 }) {
@@ -87,7 +120,9 @@ export default function TerminalActionsProvider({ blocked, toast, children }: {
   return (
     <ResumeInTerminal.Provider value={resume}>
       {children}
-      {dialog === "settings" ? <TerminalSettings onClose={close} /> : dialog && (
+      {dialog === "settings" ? (
+        <AppSettings currentVersion={currentVersion} onCheckUpdates={onCheckUpdates} onClose={close} />
+      ) : dialog && (
         <Modal title={dialog.fork ? "无法在终端分叉会话" : "无法在终端恢复会话"} onClose={close}>
           <p className="modal-body terminal-launch-error">{dialog.message}</p>
           <div className="modal-actions">

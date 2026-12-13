@@ -2,10 +2,20 @@ mod agents;
 mod session_catalog;
 mod session_watch;
 mod terminal;
+mod updater;
 mod usage;
 
 pub fn run_usage_collector_if_requested() -> Option<i32> {
     usage::collector::run_if_requested()
+}
+
+fn app_context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
+/// 供 `examples/rehearse_updater.rs` 调用的本机真包演练入口，复用主库唯一一次 `generate_context!()` 以免重复嵌入 Info.plist。
+pub fn run_updater_rehearsal() {
+    updater::run_rehearsal(app_context());
 }
 
 use agents::profiles::workspace::{ChangeKind, ChangePreview, Validation, Workspace};
@@ -19,13 +29,16 @@ use tauri::{Emitter, Manager};
 
 /// 位 0 表示有未保存的草稿，位 1 表示正在修改配置。
 #[derive(Default)]
-struct ConfigEditGuard(AtomicU8);
+pub(crate) struct ConfigEditGuard(pub(crate) AtomicU8);
 
 /// 从第一条删除前持续到全部删除结束；配置编辑的状态更新不会覆盖它。
 #[derive(Default)]
-struct DeleteGuard(AtomicBool);
+pub(crate) struct DeleteGuard(pub(crate) AtomicBool);
 
 fn exit_blocked(app: &tauri::AppHandle) -> bool {
+    if app.state::<updater::UpdateInstallGuard>().0.load(Ordering::SeqCst) {
+        return true;
+    }
     if app.state::<DeleteGuard>().0.load(Ordering::SeqCst) {
         return true;
     }
@@ -66,7 +79,9 @@ fn install_app_menu(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Er
     )?;
     app_menu.insert(&quit, position)?;
     let settings = MenuItem::with_id(app, "asm-settings", "设置…", true, Some("CmdOrCtrl+Comma"))?;
+    let check_updates = MenuItem::with_id(app, "asm-check-updates", "检查更新…", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
+    app_menu.insert(&check_updates, 1)?;
     app_menu.insert(&settings, 1)?;
     app_menu.insert(&separator, 1)?;
     app.set_menu(menu)?;
@@ -90,6 +105,9 @@ fn confirm_config_exit(
     app: tauri::AppHandle,
     state: tauri::State<'_, ConfigEditGuard>,
 ) -> Result<(), String> {
+    if app.state::<updater::UpdateInstallGuard>().0.load(Ordering::SeqCst) {
+        return Err("更新正在安装中，请稍后退出。".into());
+    }
     if app.state::<DeleteGuard>().0.load(Ordering::SeqCst) {
         return Err("删除仍在进行，请稍后退出。".into());
     }
@@ -102,7 +120,7 @@ fn confirm_config_exit(
 }
 
 // 文件 I/O 和外部命令在线程池执行，避免阻塞窗口线程。
-async fn run_backend<T, F>(work: F) -> Result<T, String>
+pub(crate) async fn run_backend<T, F>(work: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + 'static,
@@ -613,6 +631,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ConfigEditGuard::default())
         .manage(DeleteGuard::default())
+        .manage(updater::UpdateInstallGuard::default())
+        .manage(updater::UpdateManager::default())
         .manage(session_watch::SessionWatcher::default())
         .manage(std::sync::Arc::new(SessionCatalogs::default()))
         .setup(|app| {
@@ -654,6 +674,13 @@ pub fn run() {
                     let _ = window.emit("app-settings-requested", ());
                 }
             }
+            if event.id().as_ref() == "asm-check-updates" {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = window.emit("app-update-check-requested", ());
+                }
+            }
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Focused(focused) = event {
@@ -677,7 +704,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            updater::get_update_state,
+            updater::check_for_update,
+            updater::download_update,
+            updater::cancel_update_download,
+            updater::install_and_restart_update,
+            updater::relaunch_installed_update,
             refine_catalog, cancel_catalog, read_tool_payload,
             list_agents,
             open_data_dir,
@@ -715,7 +749,7 @@ pub fn run() {
             delete_profile,
             update_config_file
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {

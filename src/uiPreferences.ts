@@ -37,6 +37,7 @@ interface UiPreferences {
   // Each Agent, including the aggregate "all" view, keeps a separate filter set.
   requestFilters: Record<string, RequestSelection | undefined>;
   terminal: TerminalPreference;
+  updates: { autoCheck: boolean; skippedVersion: string | null };
 }
 
 export type PreferenceKey = keyof UiPreferences;
@@ -71,6 +72,9 @@ function readPreferences(storage: StorageAccess): UiPreferences {
   const panelWidths = record(saved.panelWidths);
   const usage = record(saved.usage);
   const analysis = record(saved.usageAnalysis);
+  const updates = record(saved.updates);
+  const skippedVersion = typeof updates.skippedVersion === "string" && updates.skippedVersion.trim()
+    ? updates.skippedVersion.trim() : null;
 
   // A valid new setting (including false) wins. Leave the old keys intact for older builds.
   const legacyWidths = readObject(LEGACY_PANEL_WIDTHS);
@@ -79,6 +83,10 @@ function readPreferences(storage: StorageAccess): UiPreferences {
   ) ?? DEFAULT_WIDTHS[panel];
   return {
     terminal: choice(saved.terminal, "auto", terminalPreferences),
+    updates: {
+      autoCheck: boolean(updates.autoCheck, true),
+      skippedVersion,
+    },
     agents: {
       local: agentId(agents.local) && agents.local !== "all" ? agents.local : null,
       usage: agentId(agents.usage) ? agents.usage : "all",

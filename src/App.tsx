@@ -17,7 +17,9 @@ import type { RequestEvent } from "./usage/types";
 import ConfirmDialog from "./components/ConfirmDialog";
 import ResizableLayout from "./components/ResizableLayout";
 import ReadDiagnostics from "./components/ReadDiagnostics";
+import UpdateModal from "./components/UpdateModal";
 import * as api from "./api";
+import { useAppUpdater } from "./useAppUpdater";
 import { canDeleteSession, displaySessionId, isEmptySession, sessionKey } from "./utils";
 import { useConversationSearch } from "./useConversationSearch";
 import { catalogGroups } from "./sessionGroups";
@@ -96,19 +98,21 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
 
+  const updaterInstallingRef = useRef(false);
+
   useEffect(() => {
     if (isTauri()) void api.setConfigGuard(configActivity).catch(() => showToast("暂时无法检查未保存的配置。", true));
   }, [configActivity, showToast]);
 
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (deleting.current || configActivityRef.current.dirty || configActivityRef.current.busy) {
+      if (updaterInstallingRef.current || deleting.current || configActivityRef.current.dirty || configActivityRef.current.busy) {
         event.preventDefault(); event.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", beforeUnload);
     const unlisten = isTauri() ? listen("config-exit-requested", () => {
-      if (deleting.current) return;
+      if (updaterInstallingRef.current || deleting.current) return;
       const activity = configActivityRef.current;
       if (activity.busy) { showToast("配置操作仍在进行，请稍后退出。", true); return; }
       const exit = () => { void api.confirmConfigExit().catch((e) => showToast(String(e), true)); };
@@ -117,12 +121,20 @@ export default function App() {
     return () => { window.removeEventListener("beforeunload", beforeUnload); void unlisten?.then((off) => off()); };
   }, [showToast]);
 
-  const protectConfig = (action: () => void, label: string) => {
+  const protectConfig = useCallback((action: () => void, label: string) => {
     const activity = configActivityRef.current;
-    if (page === "config" && activity.busy) { showToast("请等待配置操作完成。", true); return; }
-    if (page === "config" && activity.dirty) { setConfigNavigation({ label, action }); return; }
+    if (activity.busy) { showToast("请等待配置操作完成。", true); return; }
+    if (activity.dirty) { setConfigNavigation({ label, action }); return; }
     action();
-  };
+  }, [showToast]);
+
+  const updater = useAppUpdater({
+    blockedBySessionAction: sessionActionsBusy,
+    configActivity,
+    protectConfig,
+    showToast,
+  });
+  updaterInstallingRef.current = updater.installing;
 
   useEffect(() => {
     let active = true;
@@ -539,7 +551,12 @@ export default function App() {
     }
   };
 
-  return <TerminalActionsProvider blocked={sessionActionsBusy || configActivity.busy} toast={showToast}>
+  return <TerminalActionsProvider
+    blocked={sessionActionsBusy || configActivity.busy || updater.installing}
+    currentVersion={updater.currentVersion}
+    onCheckUpdates={updater.checkNow}
+    toast={showToast}
+  >
     <div className="app" inert={batchDeleteProgress !== null}>
       <ResizableLayout
         sidebarCollapsed={sidebarCollapsed}
@@ -555,6 +572,7 @@ export default function App() {
           configAvailable={availableAgents.length > 0}
           navigationDisabled={sessionActionsBusy}
           onNavigate={navigate}
+          updateAction={updater.sidebarAction}
           dataDir={page !== "usage" && directoryAgent?.dataDir ? {
             agentName: directoryAgent.displayName,
             open: () => api.openDataDir(directoryAgent.id).catch((e) => showToast(`无法打开数据目录：${e}`, true)),
@@ -656,6 +674,22 @@ export default function App() {
           <div className="placeholder">选择会话以查看内容</div>
         )}
       </ResizableLayout>
+
+      {updater.modalOpen && (
+        <UpdateModal
+          status={updater.status}
+          onClose={updater.closeModal}
+          onCheckNow={updater.checkNow}
+          onStartUpdate={updater.startUpdate}
+          onInstallReady={updater.installReady}
+          onRelaunchInstalled={updater.relaunchInstalled}
+          onQuitInstalled={updater.quitInstalled}
+          onCancelDownload={updater.cancelDownload}
+          onSkipVersion={updater.skipVersion}
+          onRetry={updater.retry}
+          onOpenError={msg => showToast(msg, true)}
+        />
+      )}
 
       {configNavigation && <ConfirmDialog title="放弃未保存的修改？" message={`${configNavigation.label}后，未保存的配置将丢失。`} confirmLabel="放弃修改" onCancel={() => setConfigNavigation(null)} onConfirm={() => {
         const action = configNavigation.action;
