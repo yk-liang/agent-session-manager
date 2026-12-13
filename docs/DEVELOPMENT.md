@@ -65,6 +65,39 @@ npm run package:dmg -- \
 
 只读挂载 DMG，检查窗口布局及 `/Applications` 快捷方式。核对包内签名和文件清单后更新 `SHA256SUMS.txt`。如果应用内容相同，可保留原 ZIP 和发布标签。替换发布附件前备份旧附件，上传后核对 SHA-256。
 
+### 应用内更新签名与一键发版
+
+应用内更新使用 `tauri-plugin-updater` 静态清单（`latest.json`）与独立 Ed25519 密钥验签。
+
+1. **一次性生成并备份更新签名密钥**（私钥严禁入库，建议设置口令并另做离线备份）：
+
+```bash
+npx tauri signer generate -w ~/.tauri/agent-session-manager.key
+```
+
+将生成的 `.key.pub` 内容填入 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey`。
+
+2. **本地生成并验签全套 Release 资产**（固定独立构建目录 `src-tauri/target-release/`，清理 Cargo profile / `RUSTFLAGS` 覆盖环境变量并在打包前清空 `bundle/`；在临时暂存目录完成全部打包与验签后再落盘到全新空目录 `release/v<version>/`，绝不递归删除已有目录；同时校验三处版本号一致、工作区干净、`tauri.conf.json` 公钥严格合法、RFC 3339 清单、精确 GitHub URL 与真实 Ed25519 签名及版本绑定）：
+
+```bash
+TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/agent-session-manager.key \
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD='<口令>' \
+npm run release:prepare -- --notes release/notes/v0.1.42.md
+```
+
+人工验收产物并打好且推送 `v<version>` tag 后，传入验收时打印的 `BUILD_METADATA.json` 统一验收摘要（同时锁死构建提交、`allowDirty=false`、`skipDmg=false` 与 `SHA256SUMS.txt` 摘要），直接上传**同一套已验收产物**（不再重新构建；会复核全部文件哈希、Ed25519 签名、精确下载地址、本地与 GitHub 远端 tag 一致性，并以 `--verify-tag` 创建正式版）：
+
+```bash
+npm run release:publish -- --notes release/notes/v0.1.42.md --review-sha256 <验收记录的SHA256>
+```
+
+3. **发版前本机真包演练**（使用独立 `src-tauri/target-rehearsal/` 目录并显式开启 `updater-rehearsal` Cargo feature，正式发版二进制不编译端点覆盖入口；`--launch` 模式会隔离初次启动的 `HOME` 与全部 Agent 数据环境变量及 `REHEARSAL_BUNDLE_ID`，原地替换后按精确可执行路径核验新版进程拉起并在退出清理前等待演练进程结束；由于 macOS `/usr/bin/open` 经 LaunchServices 拉起新版时会沿用桌面会话默认 `HOME`，如需完全隔离宿主读取请在独立 macOS 用户账户中演练）：
+
+```bash
+npm run rehearse:update            # 全自动演练（临时密钥 + 127.0.0.1 清单 + Ed25519/篡改拦截 + 签名版本绑定 + codesign + 原子替换）
+npm run rehearse:update -- --launch # 启动隔离的临时旧版 GUI（带 ASM_UPDATER_TEST_ENDPOINT）手工点测完整升级重启
+```
+
 ## 测试
 
 `tests/` 包含前端单元测试、浏览器回归、采集进程集成测试和本机数据检查。合成数据放在 `fixtures/`，共用辅助代码放在 `helpers/`。截图写入 `test-results/<浏览器>/`。
@@ -74,6 +107,7 @@ npm test                           # 全部前端单元测试，Node 22+
 npm run test:rust                  # Rust 解析、用量和集成测试
 npm run test:e2e                   # 全部浏览器回归，默认 WebKit，自动启停测试服务器
 npm run test:e2e -- config usage   # 按文件名选择测试，不必手动启动 Vite
+npm run test:e2e -- updater terminal-settings security # 应用内更新全流程、设置弹窗与生产 CSP 回归
 npm run test:e2e -- cold-start     # 慢首次导入、进度、失败重试与空表/大数字布局
 npm run test:e2e -- opencode opencode-v2  # 新旧 SQLite 结构，真实 Rust 解析器生成合成数据
 npm run test:manual -- opencode-runtime # 已安装的官方 v2 CLI，隔离目录 + 本地模型接口，无需 API Key
