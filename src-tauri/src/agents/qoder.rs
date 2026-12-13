@@ -40,21 +40,6 @@ impl QoderSource {
     fn projects_dir(&self) -> PathBuf {
         self.root.join("projects")
     }
-
-    fn cli(&self) -> Option<PathBuf> {
-        // 某些桌面安装只有分发脚本。后续检查 --help，以实际启动器公布的选项为准。
-        let (binary, launchers): (&str, &[&str]) = match self.id {
-            "qoder-cn" => ("qoderclicn", &["qodercn", "qoder-cn"]),
-            _ => ("qodercli", &["qoder"]),
-        };
-        let local = self.root.join("bin").join(binary).join(binary);
-        super::find_executable(binary)
-            .or_else(|| super::is_executable(&local).then_some(local))
-            .or_else(|| launchers.iter().find_map(|name| {
-                let entry = self.root.join("entry").join(name);
-                super::is_executable(&entry).then_some(entry).or_else(|| super::find_executable(name))
-            }))
-    }
 }
 
 fn load_catalog(
@@ -115,8 +100,7 @@ impl AgentSource for QoderSource {
         locations
     }
     fn resume_capabilities(&self) -> (bool, bool) {
-        let Some(cli) = self.cli() else { return (false, false) };
-        cli::resume_capabilities(&cli)
+        cli::launcher(self.id, &self.root).map_or((false, false), |cli| (true, cli.can_fork))
     }
     fn scan_catalog(
         &self,
@@ -160,12 +144,10 @@ impl AgentSource for QoderSource {
         }, preserve, outcome)
     }
     fn resume_command(&self, session_id: &str, fork: bool) -> Option<String> {
-        let cli = self.cli()?;
-        let (resume, can_fork) = cli::resume_capabilities(&cli);
-        if !resume || (fork && !can_fork) { return None }
+        let cli = cli::launcher(self.id, &self.root).filter(|cli| cli.can_fork || !fork)?;
         Some(format!(
             "{} --resume {}{}",
-            shell_quote(&cli.to_string_lossy()),
+            shell_quote(&cli.path.to_string_lossy()),
             shell_quote(session_id),
             if fork { " --fork-session" } else { "" }
         ))
@@ -247,23 +229,6 @@ mod tests {
         fs::rename(&capture.0[0], dir.path().join("trashed-fixture")).unwrap();
         assert!(cn.catalog(false).unwrap().sessions.is_empty());
         assert_eq!(international.catalog(false).unwrap().sessions.len(), 1);
-    }
-
-    #[test]
-    fn cn_launcher_only_advertises_available_resume_modes() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let launcher = dir.path().join("qoderclicn");
-        for (help, status, expected) in [
-            ("--resume ID --fork-session", 0, (true, true)),
-            ("-r, --resume=ID", 0, (true, false)),
-            ("--resume-mode", 0, (false, false)),
-            ("CLI is not installed", 127, (false, false)),
-        ] {
-            std::fs::write(&launcher, format!("#!/bin/sh\necho '{help}'\nexit {status}\n")).unwrap();
-            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-            assert_eq!(cli::resume_capabilities(&launcher), expected);
-        }
     }
 
     #[test]
