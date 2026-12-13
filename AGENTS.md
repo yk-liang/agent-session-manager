@@ -11,6 +11,7 @@
 
 - **Scope:** Review both `git log <previous>..<target>` and `git diff <previous> <target>`, from the previous official release tag to the exact commit being released. Include merged work from all contributors, not just local changes or recent commits. Before publishing, check that every user-facing feature, improvement, and bug fix in the final release is covered; group related changes by what users can do or see.
 - **Contents:** Keep internal refactors, test results, platform checks, packaging verification, and checksum reports in internal records. Keep installation instructions in the README.
+- **Language Order:** Always put the English section (`## What's new`) before the Chinese section (`## 中文说明`).
 
 ## Data Versioning
 
