@@ -408,3 +408,49 @@ export interface ConfigActivity {
   dirty: boolean;
   busy: boolean;
 }
+
+export type UpdateEligibilityReason =
+  | "writable"
+  | "needsElevation"
+  | "readOnlyVolume"
+  | "appTranslocated"
+  | "notBundled"
+  | "missingPubkey";
+
+export interface UpdateEligibility {
+  canInAppUpdate: boolean;
+  reason: UpdateEligibilityReason;
+  appPath: string | null;
+  message: string | null;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  version: string;
+  pubDate: string | null;
+  notes: string;
+  releaseUrl: string;
+}
+
+export type UpdateInstallStage = "verifying" | "replacing" | "restarting";
+export type UpdateErrorStage = "check" | "download" | "verify" | "install";
+
+export type UpdateStatus = { currentVersion: string; seq?: number } & (
+  | { phase: "idle" }
+  | { phase: "checking"; manual: boolean }
+  | { phase: "upToDate"; manual: boolean }
+  | { phase: "available"; info: UpdateInfo; eligibility: UpdateEligibility }
+  | { phase: "downloading"; info: UpdateInfo; downloadedBytes: number; totalBytes: number | null }
+  | { phase: "readyToInstall"; info: UpdateInfo }
+  | { phase: "installing"; info: UpdateInfo; stage: UpdateInstallStage }
+  | { phase: "installedPendingRestart"; info: UpdateInfo; message: string }
+  | {
+    phase: "error";
+    manual: boolean;
+    stage: UpdateErrorStage;
+    message: string;
+    info: UpdateInfo | null;
+    releaseUrl: string;
+    readyInfo: UpdateInfo | null;
+  }
+);

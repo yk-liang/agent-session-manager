@@ -33,9 +33,12 @@
 
 ## 安装
 
-支持 **macOS 13 或更高版本**，兼容 Apple 芯片和 Intel 芯片。下载并打开通用 DMG，将 **Agent Session Manager** 拖入「应用程序」。更新时先退出应用，再替换旧版。[发布页](https://github.com/yk-liang/agent-session-manager/releases/latest)
+支持 **macOS 13 或更高版本**，兼容 Apple 芯片和 Intel 芯片。下载并打开通用 DMG，将 **Agent Session Manager** 拖入「应用程序」。[发布页](https://github.com/yk-liang/agent-session-manager/releases/latest)
+
+应用支持**应用内更新**：GitHub 发布新的正式版后，左侧栏底部会亮起可更新入口，点击即可在应用内查看更新说明、下载验签、替换应用并重启；也可以随时通过菜单栏「Agent Session Manager → 检查更新…」手动检查，或在「设置…（⌘,）」中开关自动检查更新。`v0.1.41` 及更早版本需先手动安装支持应用内更新的首个版本，之后即可在应用内完成升级。
 
 安装包未经 Apple 公证。如果 macOS 阻止首次启动，请确认下载来源后再允许打开。[Apple 官方说明](https://support.apple.com/zh-cn/102445)
+由于当前发行版采用本地签名，应用内更新重启后如系统权限或本机安全软件提示，请按引导重新允许。
 
 ## 使用说明
 

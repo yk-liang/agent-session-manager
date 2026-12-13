@@ -52,6 +52,10 @@ impl Backend {
         self.collector.stop();
     }
 
+    pub fn stop_and_wait(&self, timeout: std::time::Duration) -> bool {
+        self.collector.stop_and_wait(timeout)
+    }
+
     pub fn handle(
         &self,
         method: &str,

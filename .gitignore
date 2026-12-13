@@ -15,6 +15,8 @@ vite.config.ts.timestamp-*
 
 # Rust / Tauri build output; keep package-lock.json and Cargo.lock tracked
 target/
+target-rehearsal/
+target-release/
 **/*.rs.bk
 *.pdb
 rustc-ice-*.txt

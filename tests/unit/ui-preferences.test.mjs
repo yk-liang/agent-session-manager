@@ -39,10 +39,12 @@ test('invalid values fall back independently; a blank project remains a valid fi
     usage: { tab: 'prices', period: 'lifetime', priceStatus: 'custom', requestPageSize: 10 },
     usageAnalysis: { trendMetric: 'cost', trendGroup: 'none', dimension: 'projects', shareMetric: false },
     requestFilters: { codex: { model: false, project: '', status: 'not-a-status' }, all: { model: 'demo', status: 'failed' } },
+    updates: { autoCheck: 'no', skippedVersion: '   ' },
   }) });
   const prefs = createUiPreferenceStore(disk);
   assert.equal(prefs.get('host'), null);
   assert.deepEqual(prefs.get('enabledRemoteHosts'), ['s1', 's2']);
+  assert.deepEqual(prefs.get('updates'), { autoCheck: true, skippedVersion: null });
   assert.deepEqual(prefs.get('agents'), { local: null, usage: 'all' });
   assert.deepEqual(prefs.get('sessionList'), { includeEmpty: true, includeArchived: false });
   assert.deepEqual(prefs.get('conversation'), { tool: true, thinking: true, context: true, markdown: false });

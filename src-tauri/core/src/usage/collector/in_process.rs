@@ -1,13 +1,28 @@
 use super::{cache_path, wake, Collection, Queue, Roots, SyncStatus, RECONCILE};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    time::{Duration, Instant},
 };
+
+struct FinishSignal(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for FinishSignal {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        cvar.notify_all();
+    }
+}
 
 pub struct InProcess {
     queue: Queue,
     stop: Arc<AtomicBool>,
     status: Arc<Mutex<SyncStatus>>,
+    finished: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl InProcess {
@@ -20,10 +35,13 @@ impl InProcess {
             ..SyncStatus::default()
         };
         let status = Arc::new(Mutex::new(initial.clone()));
+        let finished = Arc::new((Mutex::new(false), Condvar::new()));
         let worker_queue = queue.clone();
         let worker_stop = stop.clone();
         let worker_status = status.clone();
+        let worker_finished = finished.clone();
         std::thread::spawn(move || {
+            let _finish_signal = FinishSignal(worker_finished);
             let publish = |state: &SyncStatus| {
                 *worker_status.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
                 emit(state);
@@ -70,6 +88,7 @@ impl InProcess {
             queue,
             stop,
             status,
+            finished,
         }
     }
 
@@ -103,6 +122,27 @@ impl InProcess {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         wake(&self.queue.sender);
+    }
+
+    /// 请求后台采集线程退出并在有界超时内等待其收尾，避免替换重启前留下未完成的账本写入。
+    pub fn stop_and_wait(&self, timeout: Duration) -> bool {
+        self.stop();
+        let (lock, cvar) = &*self.finished;
+        let deadline = Instant::now() + timeout;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !*done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (next_done, wait_result) = cvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            done = next_done;
+            if wait_result.timed_out() && !*done {
+                return false;
+            }
+        }
+        true
     }
 }
 

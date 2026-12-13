@@ -15,8 +15,11 @@ if (!app.endsWith('.app') || !existsSync(app)) throw new Error('Provide the path
 if (!output.endsWith('.dmg') || existsSync(output)) throw new Error('Choose an unused output path ending in .dmg');
 const config = JSON.parse(readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
 const dmg = config.bundle.macOS.dmg;
-const builder = path.join(root, 'src-tauri/target/universal-apple-darwin/release/bundle/dmg/bundle_dmg.sh');
-if (!existsSync(builder)) throw new Error('Run the universal Tauri build with DMG bundling to generate the packaging script');
+const targetDir = process.env.CARGO_TARGET_DIR
+  ? path.resolve(root, process.env.CARGO_TARGET_DIR)
+  : path.join(root, 'src-tauri/target');
+const builder = path.join(targetDir, 'universal-apple-darwin/release/bundle/dmg/bundle_dmg.sh');
+if (!existsSync(builder)) throw new Error(`Run the universal Tauri build with DMG bundling to generate the packaging script (${builder})`);
 const run = (command, args) => execFileSync(command, args, { cwd: root, stdio: 'inherit' });
 const plist = path.join(app, 'Contents/Info.plist');
 const version = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', plist], { encoding: 'utf8' }).trim();

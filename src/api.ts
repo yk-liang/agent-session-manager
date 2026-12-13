@@ -23,6 +23,7 @@ import type {
   EmptySessionTarget,
   SessionMeta,
   SessionRef,
+  UpdateStatus,
 } from "./types";
 
 const hostArg = (host: HostId): { host?: string } => (host === null ? {} : { host });
@@ -347,3 +348,12 @@ export const setConfigGuard = (activity: ConfigActivity) =>
   });
 export const confirmConfigExit = () => invoke<void>("confirm_config_exit");
 export const setDeleteGuard = (active: boolean) => invoke<void>("set_delete_guard", { active });
+
+export const getUpdateState = () => invoke<UpdateStatus>("get_update_state");
+export const checkForUpdate = (manual: boolean) => invoke<UpdateStatus>("check_for_update", { manual });
+export const downloadUpdate = () => invoke<UpdateStatus>("download_update");
+export const cancelUpdateDownload = () => invoke<UpdateStatus>("cancel_update_download");
+export const installAndRestartUpdate = (discardConfigDraft = false) =>
+  invoke<void>("install_and_restart_update", { discardConfigDraft });
+export const relaunchInstalledUpdate = (quitOnly = false, discardConfigDraft = false) =>
+  invoke<void>("relaunch_installed_update", { quitOnly, discardConfigDraft });

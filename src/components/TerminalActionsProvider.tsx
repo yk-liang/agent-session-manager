@@ -13,9 +13,11 @@ export const useResumeInTerminal = () => useContext(ResumeInTerminal);
 
 type LaunchFailure = { message: string; agent: string; sessionId: string; fork: boolean; host: HostId };
 
-export default function TerminalActionsProvider({ host, blocked, toast, remoteHosts, children }: {
+export default function TerminalActionsProvider({ host, blocked, currentVersion, onCheckUpdates, toast, remoteHosts, children }: {
   host: HostId;
   blocked: boolean;
+  currentVersion: string;
+  onCheckUpdates: () => void;
   toast: (message: string, error?: boolean) => void;
   remoteHosts: RemoteHostSettings;
   children: ReactNode;
@@ -59,7 +61,12 @@ export default function TerminalActionsProvider({ host, blocked, toast, remoteHo
     <ResumeInTerminal.Provider value={resume}>
       {children}
       {dialog === "settings" ? (
-        <SettingsModal onClose={close} remoteHosts={remoteHosts} />
+        <SettingsModal
+          onClose={close}
+          remoteHosts={remoteHosts}
+          currentVersion={currentVersion}
+          onCheckUpdates={onCheckUpdates}
+        />
       ) : dialog && (
         <Modal title={dialog.fork ? "无法在终端分叉会话" : "无法在终端恢复会话"} onClose={close}>
           <p className="modal-body terminal-launch-error">{dialog.message}</p>

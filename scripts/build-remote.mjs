@@ -10,6 +10,9 @@ const TARGETS = [
 ];
 const root = fileURLToPath(new URL('..', import.meta.url));
 const manifestDir = path.join(root, 'src-tauri');
+const targetDir = process.env.CARGO_TARGET_DIR
+  ? path.resolve(manifestDir, process.env.CARGO_TARGET_DIR)
+  : path.join(manifestDir, 'target');
 const stageDir = path.join(manifestDir, 'resources', 'remote');
 
 const requested = process.argv.slice(2);
@@ -53,6 +56,6 @@ for (const { triple, resource } of targets) {
     process.exit(result.status ?? 1);
   }
   const staged = path.join(stageDir, resource);
-  copyFileSync(path.join(manifestDir, 'target', triple, 'release', 'asm-remote'), staged);
+  copyFileSync(path.join(targetDir, triple, 'release', 'asm-remote'), staged);
   chmodSync(staged, 0o755);
 }

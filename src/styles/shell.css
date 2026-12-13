@@ -176,8 +176,52 @@
   flex: none;
   display: flex;
   flex-direction: column;
+  gap: 2px;
   padding: 8px 0;
   border-top: 1px solid var(--border);
+}
+
+.sidebar-update {
+  position: relative;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 500;
+}
+
+.sidebar-update:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.sidebar-update[data-kind="ready"] {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.sidebar-update[data-kind="ready"]:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--success) 22%, transparent);
+}
+
+.sidebar-update[data-kind="error"] {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.sidebar-update[data-kind="error"]:hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, var(--danger) 24%, transparent);
+}
+
+.sidebar[data-collapsed="true"] .sidebar-update::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .sidebar[data-collapsed="true"] {
