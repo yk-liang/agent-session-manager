@@ -1,6 +1,8 @@
-//! 包装脚本的折叠：一段 `exec` 脚本只是转交一次工具调用，且同一轮里正好有这次调用的执行记录时，
-//! 只保留执行记录，脚本的输出附在记录上。
+//! 包装脚本与执行记录的配对：一段 `exec` 脚本只是转交一次工具调用，且同一轮里正好有这次调用的执行记录。
+//! 直接写出调用的脚本只保留执行记录，脚本的输出附在记录上；经会话函数转交的保留原事件，只注明对应关系。
 use super::super::tool_ops::{text, ExecCall, Op};
+use super::exec::{Candidate, Script, Tracker};
+use super::tool_output::script_completed;
 use super::tools::{command_line, file_change_ops, image_path, parse_mcp_args, web_action};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -45,6 +47,20 @@ fn hunk_matches((w_anchor, wrapper): &(Option<String>, Vec<String>), (e_anchor, 
             || wrapper.windows(execution.len()).any(|slice| slice == execution.as_slice()))
 }
 
+/// 同一工作目录在 session_meta 里通常是绝对路径，在 CommandExecution 里可能是本地文件 URL。
+fn command_dir(path: &str) -> String {
+    if path.starts_with("file://") {
+        if let Some(dir) = url::Url::parse(path).ok()
+            .filter(|url| url.query().is_none() && url.fragment().is_none())
+            .and_then(|url| url.to_file_path().ok())
+            .and_then(|path| path.into_os_string().into_string().ok())
+        {
+            return dir;
+        }
+    }
+    path.to_owned()
+}
+
 impl ExecutionKey {
     fn matches(&self, execution: &Self) -> bool {
         match (self, execution) {
@@ -70,6 +86,7 @@ impl ExecutionKey {
 #[derive(Default)]
 pub(super) struct Activity {
     pub calls: HashSet<String>,
+    state: Tracker,
     scripts: HashMap<String, ExecSpan>,
     ambiguous: HashSet<String>,
     executions: HashMap<String, BTreeMap<i64, Vec<(String, Option<ExecutionKey>)>>>,
@@ -80,27 +97,52 @@ struct ExecSpan {
     start: i64,
     end: Option<i64>,
     succeeded: bool,
-    execution: Option<ExecutionKey>,
+    wrapper: Option<Wrapper>,
+}
+
+enum Wrapper {
+    Direct(ExecutionKey),
+    Command(ExecutionKey),
+    Poll(u64),
 }
 
 impl Activity {
-    pub fn start_exec(&mut self, id: &str, turn: String, start: i64, script: &str, session_cwd: Option<&str>) {
+    pub fn start_exec(&mut self, id: &str, started: Option<(String, i64)>, input: &str, session_cwd: Option<&str>, view: bool) -> Option<Op> {
+        let script = Script::new(input);
+        let (state, candidate) = if view { self.state.start(id, &script) } else { (None, None) };
         if self.scripts.contains_key(id) {
             self.ambiguous.insert(id.into());
-            return;
+        } else if let Some((turn, start)) = started {
+            let wrapper = match candidate {
+                Some(Candidate::Command(cmd)) => Some(Wrapper::Command(ExecutionKey::Command {
+                    cmd, cwd: None, session_cwd: session_cwd.map(command_dir),
+                })),
+                Some(Candidate::Poll(session)) => Some(Wrapper::Poll(session)),
+                None => script.wrapper().and_then(|call| wrapper_key(call, session_cwd)).map(Wrapper::Direct),
+            };
+            self.scripts.insert(id.into(), ExecSpan { turn, start, end: None, succeeded: false, wrapper });
         }
-        let execution = super::exec::wrapper(script).and_then(|call| wrapper_key(call, session_cwd));
-        self.scripts.insert(id.into(), ExecSpan { turn, start, end: None, succeeded: false, execution });
+        view.then(|| script.describe(state))
     }
 
-    pub fn finish_exec(&mut self, id: &str, end: i64, output: &serde_json::value::RawValue) {
-        if self.ambiguous.contains(id) {
-            return;
-        }
-        if let Some(span) = self.scripts.get_mut(id) {
+    pub fn finish_exec(&mut self, id: &str, end: Option<i64>, output: &serde_json::value::RawValue) {
+        let span = self.scripts.get_mut(id);
+        if span.is_none() && !self.state.has_pending(id) { return; }
+        let poll = match span.as_deref().and_then(|span| span.wrapper.as_ref()) {
+            Some(Wrapper::Poll(session)) => Some(*session),
+            _ => None,
+        };
+        let completed = !self.ambiguous.contains(id) && script_completed(output, poll);
+        self.state.finish(id, completed);
+        if let (Some(end), Some(span)) = (end, span) {
             span.end = Some(end);
-            span.succeeded = end >= span.start && super::tool_output::script_completed(output);
+            span.succeeded = completed && end >= span.start;
         }
+    }
+
+    /// 分叉出的会话另有自己的状态，父会话定义的函数不再有效。
+    pub fn leave_inherited(&mut self) {
+        self.state = Tracker::default();
     }
 
     pub fn record_execution(&mut self, turn: String, start: i64, item: &Value) {
@@ -109,8 +151,9 @@ impl Activity {
         }
     }
 
-    /// `prefix` 是开头继承自父会话的事件数，随前缀内被折叠的事件一起减少。
-    pub fn remove_redundant_scripts(&self, events: &mut Vec<Value>, prefix: &mut usize) {
+    /// 直接转交的脚本折叠到执行记录；动态调用只在详情中标注，同一段内由界面按可见顺序合卡。
+    pub fn resolve_scripts(&self, events: &mut Vec<Value>, prefix: &mut usize) {
+        if !self.scripts.values().any(|span| span.wrapper.is_some()) { return; }
         let boundary = *prefix;
         let mut uses: HashMap<&str, (usize, usize)> = HashMap::new();
         let mut results: HashMap<&str, (usize, usize)> = HashMap::new();
@@ -133,8 +176,9 @@ impl Activity {
             by_turn.entry(&span.turn).or_default().push((id, span));
         }
         let mut replaced: HashMap<&str, &str> = HashMap::new();
+        let mut commands = Vec::new();
+        let mut polls = Vec::new();
         for (turn, mut scripts) in by_turn {
-            let Some(executions) = self.executions.get(turn) else { continue };
             scripts.sort_unstable_by_key(|(_, span)| span.start);
             let mut previous_end = None;
             for (index, (id, span)) in scripts.iter().enumerate() {
@@ -142,22 +186,37 @@ impl Activity {
                 let overlaps = previous_end.is_some_and(|previous| previous >= span.start)
                     || scripts.get(index + 1).is_some_and(|(_, next)| next.start <= end);
                 previous_end = Some(previous_end.map_or(end, |previous: i64| previous.max(end)));
-                if span.succeeded && !overlaps && !self.ambiguous.contains(id.as_str()) {
-                    let mut records = executions.range(span.start..=end).flat_map(|(_, records)| records);
-                    if let (Some((execution, Some(key))), None) = (records.next(), records.next()) {
-                        let same_occurrence = match (uses.get(id.as_str()), uses.get(execution.as_str()), results.get(id.as_str())) {
-                            (Some(&(1, script_pos)), Some(&(1, exec_pos)), res) => {
-                                (script_pos < boundary) == (exec_pos < boundary)
-                                    && res.is_none_or(|&(count, res_pos)| count == 1 && (res_pos < boundary) == (script_pos < boundary))
-                            }
-                            _ => false,
-                        };
-                        if same_occurrence && span.execution.as_ref().is_some_and(|wrapper| wrapper.matches(key)) {
-                            replaced.insert(id.as_str(), execution.as_str());
+                if !span.succeeded || overlaps || self.ambiguous.contains(id.as_str()) { continue; }
+                let Some(&(1, pos)) = uses.get(id.as_str()) else { continue };
+                let result = results.get(id.as_str());
+                if result.is_some_and(|&(count, at)| count != 1 || (at < boundary) != (pos < boundary)) { continue; }
+                let key = match &span.wrapper {
+                    Some(Wrapper::Poll(session)) => {
+                        if result.is_some() {
+                            polls.push((pos, *session));
                         }
+                        continue;
                     }
+                    Some(Wrapper::Direct(key) | Wrapper::Command(key)) => key,
+                    None => continue,
+                };
+                let Some(executions) = self.executions.get(turn) else { continue };
+                let mut records = executions.range(span.start..=end).flat_map(|(_, records)| records);
+                let (Some((execution, Some(record))), None) = (records.next(), records.next()) else { continue };
+                let Some(&(1, exec_pos)) = uses.get(execution.as_str()) else { continue };
+                if (pos < boundary) != (exec_pos < boundary) || !key.matches(record) { continue; }
+                if matches!(span.wrapper, Some(Wrapper::Direct(_))) {
+                    replaced.insert(id.as_str(), execution.as_str());
+                } else if result.is_some() && events[exec_pos]["message"]["content"][0]["status"] == "completed" {
+                    commands.push((pos, execution));
                 }
             }
+        }
+        for (pos, session) in polls {
+            events[pos]["message"]["content"][0]["ops"][0]["state"]["poll"] = session.into();
+        }
+        for (pos, execution) in commands {
+            events[pos]["message"]["content"][0]["execution"] = execution.as_str().into();
         }
         if replaced.is_empty() {
             return;
@@ -286,8 +345,8 @@ fn wrapper_key(call: ExecCall, session_cwd: Option<&str>) -> Option<ExecutionKey
     Some(match call.tool.as_str() {
         "exec_command" => ExecutionKey::Command {
             cmd: text(&call.input, "cmd")?.into(),
-            cwd: text(&call.input, "workdir").map(Into::into),
-            session_cwd: session_cwd.map(Into::into),
+            cwd: text(&call.input, "workdir").map(command_dir),
+            session_cwd: session_cwd.map(command_dir),
         },
         "apply_patch" => {
             let anchors = call.input.as_str().or_else(|| text(&call.input, "input")).map(patch_anchors).unwrap_or_default();
@@ -320,7 +379,7 @@ fn execution_key(item: &Value) -> Option<ExecutionKey> {
     Some(match item["type"].as_str()? {
         "CommandExecution" => ExecutionKey::Command {
             cmd: command_line(&item["command"]),
-            cwd: text(item, "cwd").map(Into::into),
+            cwd: text(item, "cwd").map(command_dir),
             session_cwd: None,
         },
         "FileChange" => ExecutionKey::Patch(patch_signature(&file_change_ops(&item["changes"]), &unified_anchors(&item["changes"]))?),

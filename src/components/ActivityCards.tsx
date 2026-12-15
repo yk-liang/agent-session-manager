@@ -1,6 +1,6 @@
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { Brain, FileOutput, ListCollapse } from "lucide-react";
-import { activityItems, browseSteps, errorSummary, resultStatus, type ToolItem } from "../activity";
+import { activityItems, browseSteps, errorSummary, pollOp, resultStatus, type ToolItem } from "../activity";
 import type { SessionBlock } from "../sessionContent";
 import { CommandCard, ScriptCard } from "./CommandCards";
 import { ExecCard } from "./ExecCard";
@@ -9,7 +9,7 @@ import { DetailState } from "./DetailState";
 import { browseTarget, BrowseCard, ChangeCard } from "./FileCards";
 import { LongText } from "./MessageParts";
 import { Status, TypeIcon } from "./OpCard";
-import { GenericToolCard, SemanticToolCard, SkillCard } from "./SemanticCards";
+import { GenericToolCard, semanticView, SemanticToolCard, SkillCard } from "./SemanticCards";
 import { ToolOutput } from "./ToolSections";
 import { WebFetchCard, WebSearchCard } from "./WebCards";
 
@@ -19,6 +19,7 @@ export function ActivityList({ parts }: { parts: SessionBlock[] }) {
       case "thinking": return <ThinkingCard key={entry.key} part={entry.part} />;
       case "result": return <OrphanResult key={entry.key} part={entry.part} />;
       case "browse": return <BrowseGroup key={entry.key} id={entry.key} items={entry.items} />;
+      case "poll": return <PollGroup key={entry.key} id={entry.key} items={entry.items} />;
       default: return <ToolCard key={entry.item.key} item={entry.item} />;
     }
   })}</>;
@@ -64,7 +65,28 @@ function ToolCard({ item }: { item: ToolItem }) {
   }
 }
 
-/** 相邻的读取、搜索、查找、列目录合成一张：标题统计各类次数，展开后逐个查看。 */
+/** 相邻的同类调用合成一张，展开后逐个查看。 */
+function CallGroup({ id, items, title, children }: { id: string; items: ToolItem[]; title: string; children?: ReactNode }) {
+  return <Collapsible id={id} className="tool call-group" head={<>
+    <TypeIcon icon={ListCollapse} label={`合并了 ${items.length} 次调用`} tone="dim" />
+    <span className="call-group-title">{title}</span>
+    {children}
+    <span className="collapsible-status">
+      <span className="tool-tag">{items.length} 次调用</span>
+    </span>
+  </>}>
+    {items.map(item => <ToolCard key={item.key} item={item} />)}
+  </Collapsible>;
+}
+
+/** 对同一后台会话的连续轮询。 */
+function PollGroup({ id, items }: { id: string; items: ToolItem[] }) {
+  const { cwd } = useContext(DetailState);
+  const { label, summary } = semanticView(pollOp(items[0].op)!, cwd);
+  return <CallGroup id={id} items={items} title={`${label} ${summary}`} />;
+}
+
+/** 相邻的读取、搜索、查找、列目录：标题统计各类次数。 */
 function BrowseGroup({ id, items }: { id: string; items: ToolItem[] }) {
   const { cwd } = useContext(DetailState);
   const steps = items.flatMap(item => browseSteps(item.op) ?? []);
@@ -80,17 +102,10 @@ function BrowseGroup({ id, items }: { id: string; items: ToolItem[] }) {
     if (target.dirTitle) titles.add(target.dirTitle);
     names.set(target.name, titles);
   }
-  return <Collapsible id={id} className="tool browse" head={<>
-    <TypeIcon icon={ListCollapse} label={`合并了 ${items.length} 次调用`} tone="dim" />
-    <span className="browse-title">{title}</span>
+  return <CallGroup id={id} items={items} title={title}>
     <span className="browse-names">
       {[...names].slice(0, 4).map(([name, titles]) => <code key={name} title={[...titles].join("\n") || undefined}>{name}</code>)}
       {names.size > 4 && <span>+{names.size - 4}</span>}
     </span>
-    <span className="collapsible-status">
-      <span className="tool-tag">{items.length} 次调用</span>
-    </span>
-  </>}>
-    {items.map(item => <ToolCard key={item.key} item={item} />)}
-  </Collapsible>;
+  </CallGroup>;
 }

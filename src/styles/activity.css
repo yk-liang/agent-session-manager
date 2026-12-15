@@ -301,7 +301,7 @@
 .exec-call-details { display: grid; gap: 10px; }
 .exec-call-detail-title { margin-bottom: 4px; color: var(--text-dim); font: 11px var(--font-mono); }
 
-.browse-title { flex: none; color: var(--text); font-weight: 600; white-space: nowrap; }
+.call-group-title { flex: none; color: var(--text); font-weight: 600; white-space: nowrap; }
 
 .browse-names {
   display: flex;
@@ -322,10 +322,10 @@
   font: 11px/18px var(--font-mono);
 }
 
-.collapsible.browse > .collapsible-body { padding: 3px 0; background: var(--bg); }
-.collapsible.browse > .collapsible-body > .collapsible { border: 0; border-radius: 0; background: transparent; }
-.collapsible.browse > .collapsible-body > .collapsible + .collapsible { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-.collapsible.browse > .collapsible-body > .collapsible > .collapsible-head { min-height: var(--control-compact); padding-left: 24px; }
+.collapsible.call-group > .collapsible-body { padding: 3px 0; background: var(--bg); }
+.collapsible.call-group > .collapsible-body > .collapsible { border: 0; border-radius: 0; background: transparent; }
+.collapsible.call-group > .collapsible-body > .collapsible + .collapsible { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.collapsible.call-group > .collapsible-body > .collapsible > .collapsible-head { min-height: var(--control-compact); padding-left: 24px; }
 
 .tool-diff { min-width: max-content; font: 11.5px/1.6 var(--font-mono); }
 .tool-diff-file + .tool-diff-file { margin-top: 8px; }

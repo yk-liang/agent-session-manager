@@ -77,6 +77,8 @@ pub(crate) enum Op {
         lead: Option<(usize, usize)>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         features: Vec<ExecFeature>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        state: Option<ExecState>,
     },
     Skill {
         name: String,
@@ -205,8 +207,22 @@ pub(crate) enum ExecFeature {
     Parallel,
     Loop,
     Conditional,
-    State,
     Invalid,
+}
+
+/// 脚本访问的会话状态键，空串表示键名未知。
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub(crate) struct ExecState {
+    /// 存成函数的键。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub defines: Vec<String>,
+    /// 通过 eval(load(...)) 调用的函数。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub writes: Vec<String>,
 }
 
 /// 行以 ` `、`-`、`+` 开头；起始行号未知时为空。

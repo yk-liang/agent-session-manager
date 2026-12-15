@@ -90,6 +90,20 @@ function usePayload(block?: ContentBlock, enabled = true) {
   };
 }
 
+/** 调用参数的原文，正文读到之前显示占位。 */
+function sourceView(id: string, { value, placeholder }: ReturnType<typeof usePayload>, name?: string): SectionView {
+  const input = value?.input;
+  const label = name ?? (typeof input === "string" ? "原文" : "JSON");
+  if (!value) return { id, label, body: placeholder };
+  if (input == null || typeof input === "object" && !Array.isArray(input) && !Object.keys(input).length) {
+    return { id, label, body: message("无输入") };
+  }
+  const text = payloadText(input);
+  return { id, label, copy: text, body: <TextPreview label={label} text={text}>
+    {text => <pre className="code tool-input-code">{text}</pre>}
+  </TextPreview> };
+}
+
 type InputOptions<T> = {
   note?: string;
   preview?: View;
@@ -133,23 +147,24 @@ export function ToolSections<T extends ToolOp>({ item, input, output = {} }: {
   output?: OutputOptions<T> | false;
 }) {
   const { content, result } = item.part;
-  const [loadSource, setLoadSource] = useState(false);
+  const { script } = item;
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
   const preview = input?.preview;
-  const { value: call, placeholder } = usePayload(content, !preview || !!input?.loadOnExpand || loadSource);
+  const source = usePayload(content, !preview || !!input?.loadOnExpand || !!opened.source);
+  const scriptSource = usePayload(script?.content, !!opened.script);
+  const call = source.value;
   const op = (call?.ops?.[item.index] ?? item.op) as T;
   const views = preview ? [preview] : (call ? input?.views?.(op, call) : undefined) ?? [];
-  const empty = call?.input == null || typeof call.input === "object" && !Array.isArray(call.input) && !Object.keys(call.input).length;
-  const source = call && !empty ? payloadText(call.input) : undefined;
-  const sourceLabel = input?.sourceLabel ?? (typeof call?.input === "string" ? "原文" : "JSON");
-  const raw = call ? (source === undefined ? message("无输入") : <TextPreview label={sourceLabel} text={source}>
-    {text => <pre className="code tool-input-code">{text}</pre>}
-  </TextPreview>) : placeholder;
 
   return <>
-    <Section kind="input" title="输入" note={input?.note} actions={input?.actions} onSelect={id => {
-      if (id === "source") setLoadSource(true);
-    }} views={[...views.filter((view): view is View => !!view), { id: "source", label: sourceLabel, body: raw, copy: source }]} />
-    {output && <ToolOutput status={itemStatus(item)} result={result} script={item.index === 0 ? content.script_result : undefined}
+    <Section kind="input" title="输入" note={input?.note} actions={input?.actions}
+      onSelect={id => setOpened(current => ({ ...current, [id]: true }))}
+      views={[
+        ...views.filter((view): view is View => !!view),
+        sourceView("source", source, input?.sourceLabel),
+        ...(script ? [sourceView("script", scriptSource, "JavaScript")] : []),
+      ]} />
+    {output && <ToolOutput status={itemStatus(item)} result={result} script={item.index === 0 ? script?.result ?? content.script_result : undefined}
       title={output.title} start={output.start} actions={output.actions?.(op)} preferScript={output.preferScript}
       terminal={output.terminal} hideEmpty={output.hideEmpty}
       views={output.views && (result => output.views!(result, op))} />}

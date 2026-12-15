@@ -1,7 +1,7 @@
 import { useContext } from "react";
 import { FilePen, Globe, Image, Info, ListTodo, Plug, SquareCode, SquareTerminal, Wrench, type LucideIcon } from "lucide-react";
-import type { ToolItem } from "../activity";
-import type { ChangeOp, ExecCall, ShellOp, ToolOp } from "../types";
+import { pollOp, type ToolItem } from "../activity";
+import type { ChangeOp, ExecCall, ExecState, ShellOp, ToolOp } from "../types";
 import { displayPath, titlePaths } from "../utils";
 import { actionRow, commandHead, intents, scriptHead } from "./CommandCards";
 import { DetailState } from "./DetailState";
@@ -44,6 +44,23 @@ function leadHead(op: ToolOp, tool: string, cwd: string | null, badges: Badges):
   }
 }
 
+function keyList(verb: string, keys: string[]) {
+  const names = keys.filter(Boolean);
+  return [verb, names.slice(0, 3).join("、"), names.length > 3 && "等"].filter(Boolean).join(" ");
+}
+
+/** 没有主动作时说明脚本怎样使用会话状态；函数优先于普通数据。 */
+function stateTitle({ defines = [], calls = [], reads = [], writes = [] }: ExecState) {
+  const updated = [...new Set([...defines, ...writes])].filter(key => key && calls.includes(key));
+  const functions = ([
+    ["更新并调用", updated],
+    ["定义函数", defines.filter(key => !updated.includes(key))],
+    ["调用函数", calls.filter(key => !updated.includes(key))],
+  ] as const).filter(([, keys]) => keys.length);
+  if (functions.length) return functions.map(([verb, keys]) => keyList(verb, keys)).join("，");
+  return keyList(reads.length && writes.length ? "读写状态" : writes.length ? "写入状态" : "读取状态", [...new Set([...reads, ...writes])]);
+}
+
 function execHead(op: ExecOp, cwd: string | null, badges: Badges): Head {
   const call = op.lead && op.calls[op.lead[0]];
   const lead = op.lead && call?.ops?.[op.lead[1]];
@@ -53,10 +70,12 @@ function execHead(op: ExecOp, cwd: string | null, badges: Badges): Head {
     const title = call.target ?? label;
     return { icon, label, head: <><span className="op-title" title={title}>{title}</span><Stats items={badges} /></> };
   }
-  const features = new Set(op.features);
-  const title = features.has("invalid") ? "JavaScript 语法异常" : features.has("state") ? "读写脚本状态" : undefined;
+  const poll = pollOp(op);
+  if (poll) return leadHead(poll, "write_stdin", cwd, badges);
+  const title = op.state ? stateTitle(op.state) : op.features?.includes("invalid") ? "JavaScript 语法异常" : undefined;
   return { icon: SquareCode, label: "JavaScript", head: <>
-    {title && <span className="op-title">{title}</span>}<Stats items={[`JavaScript ${op.lines} 行`, ...badges]} />
+    {title && <span className="op-title" title={title}>{title}</span>}
+    <Stats items={[!op.state && `JavaScript ${op.lines} 行`, ...badges]} />
   </> };
 }
 

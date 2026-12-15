@@ -61,6 +61,30 @@ pub(super) fn arguments(node: Node<'_>) -> Option<Node<'_>> {
     (arguments.kind() == "arguments").then_some(arguments)
 }
 
+/// 可选调用 `a?.(…)` 或 `a?.b(…)`。
+pub(super) fn is_optional_call(call: Node<'_>) -> bool {
+    children(call).chain(call.child_by_field_name("function").into_iter().flat_map(children))
+        .any(|node| node.kind() == "optional_chain")
+}
+
+/// 必定执行的 `tools.x(…)` 调用的工具名。
+pub(super) fn direct_tool<'s>(call: Node<'_>, script: &'s str) -> Option<Cow<'s, str>> {
+    if call.kind() != "call_expression" || is_optional_call(call) {
+        return None;
+    }
+    let (object, name) = member_call(call.child_by_field_name("function")?, script)?;
+    (object == "tools").then_some(name)
+}
+
+/// `name(参数)` 的唯一参数。
+pub(super) fn sole_argument<'t>(call: Node<'t>, name: &str, script: &str) -> Option<Node<'t>> {
+    let call = unparen(call);
+    if call.kind() != "call_expression" || source(call.child_by_field_name("function")?, script) != name || is_optional_call(call) {
+        return None;
+    }
+    only_child(arguments(call)?)
+}
+
 /// 字符串字面量的转义；`raw` 是 `String.raw` 模板，只统一换行。
 pub(super) fn unescape(content: &str, raw: bool) -> Option<String> {
     if raw {

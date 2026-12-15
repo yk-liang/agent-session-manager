@@ -671,15 +671,109 @@ fn deferred_tool_view_keeps_order_ids_and_counts_and_checks_the_source() {
     );
 }
 
+fn origin() -> i64 {
+    chrono::DateTime::parse_from_rfc3339("2099-12-31T00:00:00Z").unwrap().timestamp_millis()
+}
+
+fn script(id: &str, turn: &str, at: u64, input: &str) -> Value {
+    json!({"type":"response_item", "ordinal":at, "timestamp":format!("2099-12-31T00:00:{at:02}Z"),
+        "payload":{"type":"custom_tool_call","name":"exec","call_id":id,"input":input, "internal_chat_message_metadata_passthrough":{"turn_id":turn}}})
+}
+
+fn output(id: &str, at: u64, body: &str) -> Value {
+    json!({"type":"response_item", "ordinal":at, "timestamp":format!("2099-12-31T00:00:{at:02}Z"),
+        "payload":{"type":"custom_tool_call_output","call_id":id,"output":body}})
+}
+
+#[test]
+fn session_functions_link_only_confirmed_commands_and_keep_every_event() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("sessions");
+    let define = r#"store("sh",`async (cmd,max_output_tokens=5300)=>{let r=await tools.exec_command({cmd,max_output_tokens});text(r.output)}`);
+store("poll",`async (session_id,yield_time_ms=1000)=>{let r=await tools.write_stdin({session_id,chars:"",yield_time_ms});text(r);store("out"+session_id,(load("out"+session_id)||"")+r.output)}`)"#;
+    let mut events = vec![
+        message(1, "user", "Run"), script("define", "define", 2, define), output("define", 3, "Script completed"),
+        script("other", "other", 4, r#"store("other",load("old").replace("a","b")); await eval(load("other"))("private")"#),
+        output("other", 5, "Script completed"),
+    ];
+    // 每组依次是脚本、命令记录（命令、目录、退出码）和脚本输出；只有第一组能确认为同一次成功的命令。
+    for (index, (id, source, cmd, cwd, exit)) in [
+        ("linked", r#"await eval(load("sh"))("printf \"a b\"\n")"#, "printf \"a b\"\n", "file:///tmp/paged", 0),
+        ("failed", "await eval(load('sh'))('false')", "false", "/tmp/paged", 1),
+        ("mismatch", "await eval(load('sh'))('ls')", "ls -la", "/tmp/paged", 0),
+        ("elsewhere", "await eval(load('sh'))('ls')", "ls", "/tmp/other", 0),
+        ("compound", "await eval(load('sh'))('ls'); text('done')", "ls", "/tmp/paged", 0),
+        ("runtime", "await eval(load('sh'))(`ls ${dir}`)", "ls ${dir}", "/tmp/paged", 0),
+        ("conditional", "if (ready) await eval(load('sh'))('ls')", "ls", "/tmp/paged", 0),
+    ].into_iter().enumerate() {
+        let at = 6 + index as u64 * 3;
+        events.extend([
+            script(id, id, at, source),
+            json!({"type":"event_msg", "ordinal":at + 1, "timestamp":format!("2099-12-31T00:00:{:02}Z", at + 1), "payload":{
+                "type":"item_completed","turn_id":id,"started_at_ms":origin() + at as i64 * 1000 + 500,
+                "item":{"type":"CommandExecution","id":format!("{id}-child"),"command":["/bin/zsh","-lc",cmd],"cwd":cwd,
+                    "status":"completed","exit_code":exit,"aggregated_output":"fixture"}}}),
+            output(id, at + 2, "Script completed\nOutput:\nfixture"),
+        ]);
+    }
+    let poll = "await eval(load('poll'))(32511,8000)";
+    let mut chunk = output("poll", 41, "");
+    chunk["payload"]["output"] = json!([
+        {"type":"input_text","text":"Script completed\nWall time: 8 seconds\nOutput:\n"},
+        {"type":"input_text","text":r#"{"chunk_id":"one","session_id":32511,"output":""}"#},
+    ]);
+    events.extend([
+        script("poll", "poll", 40, poll), chunk,
+        script("wrong", "wrong", 42, poll),
+        output("wrong", 43, "Script completed\nOutput:\n{\"chunk_id\":\"two\",\"session_id\":42,\"output\":\"\"}"),
+        script("redefine", "redefine", 44, r#"store("poll","async id=>await tools.write_stdin({session_id:id,chars:'x'})")"#),
+        output("redefine", 45, "Script completed"),
+        script("stale", "stale", 46, poll),
+        output("stale", 47, "Script completed\nOutput:\n{\"chunk_id\":\"three\",\"session_id\":32511,\"output\":\"\"}"),
+    ]);
+    page(&root, "functions", "functions", 0, None, events);
+
+    let blocks = |mode| read_session_mode(&root, "functions", mode).unwrap().events.iter()
+        .filter_map(|event| event.pointer("/message/content/0").cloned()).collect::<Vec<_>>();
+    let view = blocks(ReadMode::View);
+    let full = blocks(ReadMode::Events);
+    assert_eq!(view.len(), full.len());
+    assert!(full.iter().all(|block| block.get("execution").is_none()));
+    let links: Vec<_> = view.iter().filter_map(|block| Some((block["id"].as_str()?, block.get("execution")?.as_str()?))).collect();
+    assert_eq!(links, [("linked", "linked-child")]);
+    let position = view.iter().position(|block| block["id"] == "linked").unwrap();
+    assert_eq!(view[position + 1]["id"], "linked-child");
+    let get = |id: &str| view.iter().find(|block| block["id"] == id).unwrap();
+    let linked = crate::agents::read_tool_payload(get("linked")["deferred"].as_str().unwrap()).unwrap();
+    assert!(linked["input"].as_str().unwrap().starts_with("await eval"));
+    assert_eq!(get("other")["ops"][0]["state"], json!({"writes":["other"],"calls":["other"],"reads":["old"]}));
+    assert_eq!(get("define")["ops"][0]["state"], json!({"defines":["sh","poll"]}));
+    assert_eq!(get("poll")["ops"][0]["state"]["poll"], 32511);
+    for id in ["wrong", "stale"] {
+        assert_eq!(get(id)["ops"][0]["state"], json!({"calls":["poll"]}));
+    }
+
+    // 子智能体带有父会话的记录，但没有父会话的状态。
+    let rows = [
+        json!({"type":"session_meta","ordinal":0,"payload":{"id":"forked","cwd":"/tmp/paged","forked_from_id":"missing","subagent_history_start_ordinal":4}}),
+        json!({"type":"session_meta","ordinal":1,"payload":{"id":"missing","cwd":"/tmp/paged"}}),
+        script("define", "define", 2, define),
+        output("define", 3, "Script completed"),
+        script("own", "own", 4, poll),
+        output("own", 5, "Script completed\nOutput:\n{\"chunk_id\":\"one\",\"session_id\":32511}"),
+    ];
+    fs::write(root.join("2099/12/31/rollout-forked.jsonl"), rows.map(|row| row.to_string()).join("\n")).unwrap();
+    let forked = read_session_mode(&root, "forked", ReadMode::View).unwrap();
+    assert_eq!(forked.inherited, 2);
+    let own = &forked.events[2]["message"]["content"][0]["ops"][0];
+    assert_eq!(own["state"], json!({"calls":["poll"]}));
+}
+
 #[test]
 fn exec_children_on_a_later_page_keep_deferred_payloads_and_script_output() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("sessions");
-    let origin = chrono::DateTime::parse_from_rfc3339("2099-12-31T00:00:00Z").unwrap().timestamp_millis();
-    let script = |id: &str, turn: &str, at: u64, input: &str| json!({"type":"response_item", "ordinal":at, "timestamp":format!("2099-12-31T00:00:{at:02}Z"),
-        "payload":{"type":"custom_tool_call","name":"exec","call_id":id,"input":input, "internal_chat_message_metadata_passthrough":{"turn_id":turn}}});
-    let output = |id: &str, at: u64, body: &str| json!({"type":"response_item", "ordinal":at, "timestamp":format!("2099-12-31T00:00:{at:02}Z"),
-        "payload":{"type":"custom_tool_call_output","call_id":id,"output":body}});
+    let origin = origin();
     let first = page(&root, "script-thread", "script-thread", 0, None,
         vec![message(1, "user", "Run a command"), script("parent", "one", 2, "await tools.exec_command({cmd:'printf child'})")]);
     let command = json!({"type":"event_msg", "ordinal":3, "timestamp":"2099-12-31T00:00:03Z", "payload":{
