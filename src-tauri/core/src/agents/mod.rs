@@ -393,9 +393,18 @@ pub trait AgentSource: Send + Sync {
     fn read_session(&self, project_dir: &str, session_id: &str) -> Result<SessionDetail, String>;
     /// 使用目录扫描时确认的定位信息读取正文，避免逐会话重新遍历全部数据目录。
     /// 不含继承自父会话的上下文，同一段内容只在父会话中命中。
+    /// 其余事件与 read_session 一一对应，工具事件可以省略内容。
     fn search_events(&self, meta: &SessionMeta) -> Result<Vec<serde_json::Value>, String> {
         self.read_session(&meta.project_dir, &meta.session_id)
             .map(|mut detail| detail.events.split_off(detail.inherited))
+    }
+    /// 单个会话可能很大的来源在读取途中检查取消，其余来源读完后由调用方检查。
+    fn search_events_cancellable(
+        &self,
+        meta: &SessionMeta,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        self.search_events(meta)
     }
     /// 删除一批会话及其子会话；无法删除的会话记入 outcome，Err 表示整批都未删除。
     fn delete_sessions(

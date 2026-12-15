@@ -100,6 +100,17 @@ impl RemoteClient {
         self.response(id)
     }
 
+    /// 进度先于响应到达，收到响应后即为该请求的全部进度。
+    fn progress(&self, request: u64) -> Vec<Value> {
+        self.buffered
+            .iter()
+            .filter_map(|message| match message {
+                ServerMessage::Progress { id, progress } if *id == request => Some(progress.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn close_and_wait(mut self) -> std::process::ExitStatus {
         self.stdin.take();
         let deadline = Instant::now() + TIMEOUT;
@@ -167,6 +178,20 @@ fn remote_serve_handles_concurrent_requests_progress_cancellation_and_eof() {
         .unwrap();
     assert!(detail.to_string().contains("远程协议设计"));
 
+    // 搜索命中先作为预览推送，响应仍包含完整结果。
+    let search_id = client.send(
+        "search_conversations",
+        json!({
+            "agent": "claude",
+            "targets": [{ "projectDir": project_dir, "sessionId": session_id }],
+            "query": "远程协议",
+            "generation": 1
+        }),
+    );
+    let found = client.response(search_id).unwrap();
+    assert_eq!(found["hits"][0]["eventId"], "u-1");
+    assert_eq!(client.progress(search_id), [found["hits"].clone()]);
+
     // 删除两个不存在的会话（不触碰系统废纸篓），进度先于响应逐项回传。
     let delete_id = client.send(
         "delete_sessions",
@@ -179,15 +204,7 @@ fn remote_serve_handles_concurrent_requests_progress_cancellation_and_eof() {
         }),
     );
     assert_eq!(client.response(delete_id).unwrap()["failures"].as_array().unwrap().len(), 2);
-    let progress: Vec<_> = client
-        .buffered
-        .iter()
-        .filter_map(|message| match message {
-            ServerMessage::Progress { id, progress } if *id == delete_id => Some(progress.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(progress, [json!(1), json!(2)]);
+    assert_eq!(client.progress(delete_id), [json!(1), json!(2)]);
 
     // 取消按代号生效，与到达顺序无关：较新的取消让较旧的目录请求直接返回取消错误。
     client.call("cancel_catalog", json!({ "generation": 200 })).unwrap();

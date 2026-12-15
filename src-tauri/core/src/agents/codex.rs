@@ -117,6 +117,8 @@ enum ReadMode {
     Summary,
     Events,
     View,
+    /// 事件与 Events 一一对应，工具事件只保留类型与标识，不解析输入输出。
+    Search,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -138,6 +140,7 @@ fn parse_rollout(path: &Path, collect_events: bool) -> super::ParseOutcome<Parse
         ReadLimit::default(),
         None,
         &mut activity,
+        &|| false,
     );
     match &mut parsed {
         super::ParseOutcome::Ok(rollout) | super::ParseOutcome::Degraded(rollout, _) => {
@@ -227,6 +230,7 @@ fn read_rollout(
     limit: ReadLimit,
     mut dedup: Option<&mut history::EventDedup>,
     activity: &mut wrappers::Activity,
+    cancelled: &dyn Fn() -> bool,
 ) -> super::ParseOutcome<ParsedRollout> {
     let file = match storage::Reader::open(path) {
         Ok(f) => f,
@@ -277,6 +281,9 @@ fn read_rollout(
     let mut line = Vec::new();
     let mut offset = 0u64;
     loop {
+        if cancelled() {
+            return super::ParseOutcome::Failed("日志读取已取消".into());
+        }
         line.clear();
         let len = match reader.read_until(b'\n', &mut line) {
             Ok(0) => break,
@@ -346,7 +353,7 @@ fn read_rollout(
             parsed.last_ts = Some(ts.into());
         }
         let raw_payload = envelope.payload.map(|v| v.get()).unwrap_or("null");
-        let collect_events = matches!(mode, ReadMode::Events | ReadMode::View);
+        let collect_events = matches!(mode, ReadMode::Events | ReadMode::View | ReadMode::Search);
         match rtype {
             "turn_context" | "token_usage_record" => {
                 if let Ok(context) = serde_json::from_str::<ModelContext>(raw_payload) {
@@ -388,12 +395,11 @@ fn read_rollout(
                             }) {
                                 continue;
                             }
-                            let item: Value = serde_json::from_str(item.get()).unwrap_or(Value::Null);
-                            let view = mode == ReadMode::View;
-                            let blocks = tools::blocks(&item, view);
-                            if blocks.is_empty() {
+                            let Ok(item) = serde_json::from_str::<Value>(item.get()) else {
                                 continue;
-                            }
+                            };
+                            let view = mode == ReadMode::View;
+                            let blocks = if mode == ReadMode::Search { tools::outline(&item) } else { tools::blocks(&item, view) };
                             if let (Some(turn), Some(start)) = (event.turn_id, event.started_at_ms) {
                                 activity.record_execution(turn, start, &item);
                             }
@@ -447,7 +453,7 @@ fn read_rollout(
         );
         let mut v = Value::Null;
         // 分页重放的比较继续使用规范化 JSON；单页无需哈希去重。
-        if dedup.is_some() || !tool || !matches!(mode, ReadMode::Summary | ReadMode::View) {
+        if dedup.is_some() || !tool || mode == ReadMode::Events {
             v = serde_json::from_slice(&line).unwrap_or(Value::Null);
         }
         if rtype == "response_item" && dedup.as_deref_mut().is_some_and(|seen| !seen.include(&v)) {
@@ -478,13 +484,18 @@ fn read_rollout(
                 _ => {}
             }
         }
+        let call = matches!(shallow.kind.as_deref(), Some("function_call" | "custom_tool_call"));
         let deferred_payload;
-        let payload = if tool && mode == ReadMode::Summary {
-            if matches!(
-                shallow.kind.as_deref(),
-                Some("function_call" | "custom_tool_call")
-            ) {
-                parsed.assistant_count += 1;
+        let payload = if tool && matches!(mode, ReadMode::Summary | ReadMode::Search) {
+            parsed.assistant_count += u32::from(call);
+            if collect_events {
+                let id = shallow.call_id.unwrap_or_default();
+                let (role, block) = if call {
+                    ("assistant", json!({"type":"tool_use","id":id}))
+                } else {
+                    ("user", json!({"type":"tool_result","tool_use_id":id}))
+                };
+                parsed.events.push(json!({"type":role,"message":{"content":[block]}}));
             }
             continue;
         } else if tool && mode == ReadMode::View {
@@ -548,10 +559,6 @@ fn read_rollout(
                     let mut new_events = Vec::new();
                     if tool && mode == ReadMode::View {
                         let token = &p["_deferred"];
-                        let call = matches!(
-                            shallow.kind.as_deref(),
-                            Some("function_call" | "custom_tool_call")
-                        );
                         let block = if call {
                             let name = shallow.name.unwrap_or_else(|| "?".into());
                             let mut block = json!({"type":"tool_use","id":shallow.call_id.unwrap_or_default(),"name":name,"deferred":token});
@@ -774,7 +781,7 @@ fn read_session_mode(
     let pages = history::read_headers(&paths, &mut warnings, &|| false)?;
     let groups = history::group_pages(pages);
     let pages = groups.get(session_id).ok_or("未找到该 Codex 会话")?;
-    let (mut detail, ws) = history::read_history(pages, mode, Some(&groups))?;
+    let (mut detail, ws) = history::read_history(pages, mode, Some(&groups), &|| false)?;
     thread::Relations::new(&groups, thread::spawn_edges_warned(root, &mut warnings))
         .apply(pages, &mut detail.meta);
     // 只有子智能体自带的精简副本需要按消息 ID 补全。普通分支已按分叉边界还原。
@@ -782,7 +789,7 @@ fn read_session_mode(
     if detail.inherited > 0 && first.fork_start.is_some() && first.history_base.is_none() {
         let parent = first.forked_from.as_ref().and_then(|id| groups.get(id));
         // 父会话缺少分页时可能只剩部分历史，此时保留子会话自带的副本。
-        if let Some(Ok((parent, ws))) = parent.map(|pages| history::read_history(pages, mode, Some(&groups))) {
+        if let Some(Ok((parent, ws))) = parent.map(|pages| history::read_history(pages, mode, Some(&groups), &|| false)) {
             if ws.is_empty() {
                 history::adopt_parent_history(&mut detail, parent.events);
             }
@@ -920,15 +927,22 @@ impl AgentSource for CodexSource {
         read_session_in(&sessions_root(), session_id)
     }
     fn search_events(&self, meta: &SessionMeta) -> Result<Vec<Value>, String> {
+        self.search_events_cancellable(meta, &|| false)
+    }
+    fn search_events_cancellable(
+        &self,
+        meta: &SessionMeta,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<Value>, String> {
         let mut warnings = Vec::new();
-        let pages = history::read_headers(&meta.source_files, &mut warnings, &|| false)?;
+        let pages = history::read_headers(&meta.source_files, &mut warnings, cancelled)?;
         if !warnings.is_empty()
             || pages.len() != meta.source_files.len()
             || pages.iter().any(|p| p.header.session_id != meta.session_id)
         {
             return Err("会话来源已变化，请刷新后重试".into());
         }
-        let (mut detail, ws) = history::read(&pages, ReadMode::Events)?;
+        let (mut detail, ws) = history::read(&pages, ReadMode::Search, cancelled)?;
         if !ws.is_empty() || detail.meta.project_dir != meta.project_dir {
             return Err("会话来源已变化，请刷新后重试".into());
         }
@@ -1038,9 +1052,8 @@ mod tests {
         fs::copy(source.path(), &path).unwrap();
         let catalog = catalog_in(&root, false).unwrap();
         let meta = &catalog.sessions[0];
-        let events = CodexSource.search_events(meta).unwrap();
         let detail = read_session_in(&root, &meta.session_id).unwrap();
-        assert_eq!(events, detail.events);
+        history_tests::assert_search_matches(meta, &detail.events);
         let mut wrong = meta.clone();
         wrong.session_id = "wrong-session".into();
         assert!(CodexSource.search_events(&wrong).is_err());
@@ -1325,7 +1338,7 @@ mod tests {
         assert_eq!(sub.events[4]["message"]["content"][0]["text"], "子智能体完成");
         assert!(sub.events[5]["message"]["content"][0]["ops"][0].get("encrypted").is_none(), "非规范补位的明文不能当成密文");
         let sub_meta = ours.iter().find(|meta| meta.session_id == id_sub).unwrap();
-        assert_eq!(CodexSource.search_events(sub_meta).unwrap(), sub.events[2..]);
+        history_tests::assert_search_matches(sub_meta, &sub.events[2..]);
         assert!(!sub.meta.codex.unwrap().can_resume);
         assert_eq!(sub.meta.subagent.unwrap().parent_id.as_deref(), Some(id_main.as_str()));
 

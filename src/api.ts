@@ -17,6 +17,7 @@ import type {
   ConfigChangeKind,
   ConfigChangePreview,
   ConfigActivity,
+  ConversationSearchHit,
   ConversationSearchResult,
   EmptySessionCandidate,
   EmptySessionPreviewTarget,
@@ -139,10 +140,12 @@ const rawRefs = (sessions: SessionRef[]) => sessions.map(({ projectDir, sessionI
 let searchGeneration = Date.now();
 const nextSearchGeneration = () => ++searchGeneration;
 
+/** 各来源依次搜索，`onPreview` 在完成前收到截至当时的全部命中。 */
 export async function searchConversations(
   view: string,
   query: string,
   sessions: SessionMeta[],
+  onPreview: (hits: ConversationSearchHit[]) => void,
   signal: AbortSignal,
   host: HostId = null,
 ) {
@@ -150,13 +153,19 @@ export async function searchConversations(
   const results: ConversationSearchResult = { hits: [], skipped: 0, cancelled: false };
   for (const [agent, targets] of sessionsBySource(view, sessions)) {
     if (signal.aborted) { results.cancelled = true; break; }
+    // 预览经通道推送，可能晚于该来源的最终结果到达。
+    let settled = false;
+    const progress = new Channel<ConversationSearchHit[]>(hits => {
+      if (!settled && !signal.aborted) onPreview([...results.hits, ...hits.map(hit => sourceRef(agent, hit))]);
+    });
     const result = await invoke<ConversationSearchResult>("search_conversations", {
       agent,
       query,
       targets: rawRefs(targets),
       generation,
+      progress,
       ...hostArg(host),
-    });
+    }).finally(() => { settled = true; });
     if (result.cancelled) { results.cancelled = true; break; }
     results.skipped += result.skipped;
     for (const hit of result.hits) results.hits.push(sourceRef(agent, hit));

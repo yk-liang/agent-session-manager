@@ -10,6 +10,7 @@ use remote::{RemoteHostStatus, RemoteHub};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
+use tauri::ipc::Channel;
 use tauri::{Emitter, Manager};
 
 pub fn run_usage_collector_if_requested() -> Option<i32> {
@@ -53,14 +54,14 @@ impl BackendRouter {
         host: Option<String>,
         method: &'static str,
         params: Value,
-        progress: Option<tauri::ipc::Channel<usize>>,
+        progress: Option<Channel<Value>>,
     ) -> Result<Value, String> {
         let local = Arc::clone(&self.local);
         let remote = Arc::clone(&self.remote);
         run_backend(move || {
             let report: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |value: Value| {
-                if let (Some(channel), Some(settled)) = (&progress, value.as_u64()) {
-                    let _ = channel.send(settled as usize);
+                if let Some(channel) = &progress {
+                    let _ = channel.send(value);
                 }
             });
             match host {
@@ -367,12 +368,6 @@ routed_commands! {
     );
     read_tool_payload("token" => token: String);
     watch_sessions("agent" => agent: Option<String>, "generation" => generation: u64);
-    search_conversations(
-        "agent" => agent: String,
-        "targets" => targets: Vec<SessionRef>,
-        "query" => query: String,
-        "generation" => generation: u64,
-    );
     cancel_conversation_search("generation" => generation: u64);
     read_session(
         "agent" => agent: String,
@@ -436,11 +431,31 @@ routed_commands! {
 }
 
 #[tauri::command]
+async fn search_conversations(
+    router: tauri::State<'_, BackendRouter>,
+    agent: String,
+    targets: Vec<SessionRef>,
+    query: String,
+    generation: u64,
+    progress: Channel<Value>,
+    host: Option<String>,
+) -> Result<Value, String> {
+    router
+        .call_with_progress(
+            host,
+            "search_conversations",
+            json!({ "agent": agent, "targets": targets, "query": query, "generation": generation }),
+            Some(progress),
+        )
+        .await
+}
+
+#[tauri::command]
 async fn delete_sessions(
     router: tauri::State<'_, BackendRouter>,
     agent: String,
     sessions: Vec<SessionRef>,
-    progress: tauri::ipc::Channel<usize>,
+    progress: Channel<Value>,
     host: Option<String>,
 ) -> Result<Value, String> {
     router
@@ -458,7 +473,7 @@ async fn delete_empty_sessions(
     router: tauri::State<'_, BackendRouter>,
     agent: String,
     targets: Vec<EmptySessionTarget>,
-    progress: tauri::ipc::Channel<usize>,
+    progress: Channel<Value>,
     host: Option<String>,
 ) -> Result<Value, String> {
     router

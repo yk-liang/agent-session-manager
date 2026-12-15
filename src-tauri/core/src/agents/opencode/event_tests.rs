@@ -501,6 +501,7 @@ fn search_positions_stay_aligned_after_reasoning_and_tool_parts_are_inserted() {
         &[target.clone()],
         "searchable needle",
         super::super::search::next_generation(),
+        &|_| {},
     )
     .unwrap();
     assert_eq!(result.hits.len(), 1);
@@ -516,7 +517,8 @@ fn search_positions_stay_aligned_after_reasoning_and_tool_parts_are_inserted() {
             &source,
             &[target.clone()],
             query,
-            super::super::search::next_generation()
+            super::super::search::next_generation(),
+            &|_| {},
         )
         .unwrap()
         .hits

@@ -210,8 +210,8 @@ mod tests {
             let detail = source.read_session(&session.project_dir, &session.session_id).unwrap();
             assert_eq!(detail.meta.title.as_deref(), Some(own));
             let targets = std::slice::from_ref(&session);
-            assert_eq!(search::search(source, targets, own, search::next_generation()).unwrap().hits.len(), 1);
-            assert!(search::search(source, targets, other, search::next_generation()).unwrap().hits.is_empty());
+            assert_eq!(search::search(source, targets, own, search::next_generation(), &|_| {}).unwrap().hits.len(), 1);
+            assert!(search::search(source, targets, other, search::next_generation(), &|_| {}).unwrap().hits.is_empty());
         }
         // 在操作系统废纸篓之前拦截实际删除清单，测试仅移动临时夹具内的文件。
         struct Capture(Vec<PathBuf>);

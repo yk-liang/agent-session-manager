@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Folder, Folders, FolderX } from "lucide-react";
 import type { SessionGroup } from "../sessionGroups";
 import { relativeTime, shortPath } from "../utils";
@@ -15,7 +16,7 @@ interface Props {
   catalogIncomplete?: boolean;
 }
 
-export default function ProjectList({
+export default memo(function ProjectList({
   selectedAgent,
   projects,
   selected,
@@ -73,4 +74,4 @@ export default function ProjectList({
       </div>
     </section>
   );
-}
+});

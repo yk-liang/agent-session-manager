@@ -34,6 +34,7 @@ impl Backend {
         let collector = usage::collector::InProcess::start(move |status| {
             collector_emit("usage-sync-status", json!(status));
         });
+        search::start_warming();
         Self {
             catalogs: SessionCatalogs::default(),
             watcher: SessionWatcher::default(),
@@ -49,10 +50,13 @@ impl Backend {
     }
 
     pub fn stop(&self) {
+        search::stop_warming();
         self.collector.stop();
     }
 
+    /// 只等待会写入账本的采集线程；预热只读日志，可随进程结束。
     pub fn stop_and_wait(&self, timeout: std::time::Duration) -> bool {
+        search::stop_warming();
         self.collector.stop_and_wait(timeout)
     }
 
@@ -63,6 +67,12 @@ impl Backend {
         progress: &dyn Fn(Value),
     ) -> Result<Value, String> {
         let p = Params(params);
+        // 界面正在等待这些读取大量日志的请求，后台预热让出磁盘和 CPU。
+        let _foreground = matches!(
+            method,
+            "catalog" | "refine_catalog" | "count_sessions" | "search_conversations" | "read_session"
+        )
+        .then(search::foreground);
         match method {
             "list_agents" => to_value(agents::list_agents()),
             "count_sessions" => to_value(count_sessions(
@@ -100,6 +110,7 @@ impl Backend {
                 &p.get::<Vec<SessionRef>>("targets")?,
                 &p.text("query")?,
                 p.get("generation")?,
+                &|hits| progress(json!(hits)),
             )?),
             "cancel_conversation_search" => to_value(search::cancel(p.get("generation")?)),
             "read_session" => {

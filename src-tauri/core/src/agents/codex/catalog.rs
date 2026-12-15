@@ -63,7 +63,7 @@ impl Scan {
                 Ok((meta, Vec::new()))
             } else {
                 catalog_cache::summary(SUMMARY_CACHE_KIND, &paths, || {
-                    history::read(pages, ReadMode::Summary)
+                    history::read(pages, ReadMode::Summary, &|| false)
                         .map(|(detail, warnings)| (detail.meta, warnings))
                 })
             };

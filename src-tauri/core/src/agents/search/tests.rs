@@ -1,7 +1,8 @@
 use super::*;
 use crate::agents::claude_family::{self, FamilyOptions};
 use crate::agents::SessionDetail;
-use serde_json::json;
+use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::fs;
 use std::sync::atomic::AtomicUsize;
 
@@ -46,6 +47,9 @@ impl Fixture {
         engine.register(self, &catalog);
         targets
     }
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::Relaxed)
+    }
 }
 
 impl AgentSource for Fixture {
@@ -80,6 +84,10 @@ fn message(text: &str) -> Value {
     json!({"type":"assistant","uuid":"answer","message":{"content":text}})
 }
 
+fn search(engine: &SearchEngine, fixture: &Fixture, targets: &[SessionRef], query: &str, generation: u64) -> SearchResult {
+    engine.search(fixture, targets, query, generation, &|_| {}).unwrap()
+}
+
 #[test]
 fn matches_visible_body_and_keeps_detail_event_position() {
     let fixture = Fixture::new();
@@ -92,9 +100,7 @@ fn matches_visible_body_and_keeps_detail_event_position() {
     ]);
     let engine = SearchEngine::new(1024);
     let targets = fixture.register(&engine);
-    let result = engine
-        .search(&fixture, &targets, "needle", 1)
-        .unwrap();
+    let result = search(&engine, &fixture, &targets, "needle", 1);
     assert_eq!(result.hits.len(), 1);
     let hit = &result.hits[0];
     assert_eq!(hit.event_index, 4);
@@ -102,12 +108,16 @@ fn matches_visible_body_and_keeps_detail_event_position() {
     assert_eq!(hit.role, "assistant");
     assert!(hit.snippet.contains("😀 NeEdLe"));
     assert_eq!(result.skipped, 0);
+    assert!(search(&engine, &fixture, &targets, "正文中文", 2).hits.is_empty(), "相邻消息的首尾不能拼成命中");
+    assert_eq!(search(&engine, &fixture, &targets, "文", 3).hits[0].snippet, "正常正文");
 
-    let agents = index_events(&[
+    let mut reader = DocumentReader::new().unwrap();
+    reader.index(&[
         json!({"type":"agent","agent":{"kind":"task","encrypted":true},"message":{"content":[]}}),
         json!({"type":"agent","agent":{"kind":"result"},"message":{"content":[{"type":"text","text":"needle result"}]}}),
     ]);
-    assert_eq!(agents.messages.iter().map(|m| (m.event_index, m.role.as_str())).collect::<Vec<_>>(), [(1, "agent")]);
+    let hit = reader.find(&targets[0], &Finder::new("needle")).unwrap();
+    assert_eq!((hit.event_index, hit.role, hit.event_id), (1, "agent", None));
 }
 
 #[test]
@@ -120,29 +130,14 @@ fn project_and_data_root_isolation_and_unregistered_targets() {
     let engine = SearchEngine::new(1024);
     let first_targets = first.register(&engine);
     let second_targets = second.register(&engine);
-    let result = engine
-        .search(&first, &first_targets, "needle", 1)
-        .unwrap();
+    let result = search(&engine, &first, &first_targets, "needle", 1);
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].session.project_dir, "one");
-    let result = engine
-        .search(&second, &second_targets, "needle", 2)
-        .unwrap();
-    assert!(result.hits.is_empty());
-    let before = first.reads.load(Ordering::Relaxed);
-    let result = engine
-        .search(
-            &first,
-            &[SessionRef {
-                project_dir: "../outside".into(),
-                session_id: "aaaa".into(),
-            }],
-            "needle",
-            3,
-        )
-        .unwrap();
-    assert_eq!(result.skipped, 1);
-    assert_eq!(first.reads.load(Ordering::Relaxed), before);
+    assert!(search(&engine, &second, &second_targets, "needle", 2).hits.is_empty());
+    let before = first.reads();
+    let outside = SessionRef { project_dir: "../outside".into(), session_id: "aaaa".into() };
+    assert_eq!(search(&engine, &first, &[outside], "needle", 3).skipped, 1);
+    assert_eq!(first.reads(), before);
 }
 
 #[test]
@@ -155,46 +150,17 @@ fn file_replacement_wal_change_and_deletion_invalidate_cached_text() {
     catalog.sessions[0].source_files.push(wal.clone());
     let targets: Vec<_> = catalog.sessions.iter().map(SessionRef::from).collect();
     engine.register(&fixture, &catalog);
-    assert_eq!(
-        engine
-            .search(&fixture, &targets, "old", 1)
-            .unwrap()
-            .hits
-            .len(),
-        1
-    );
-    assert_eq!(
-        engine
-            .search(&fixture, &targets, "needle", 2)
-            .unwrap()
-            .hits
-            .len(),
-        1
-    );
-    assert_eq!(fixture.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(search(&engine, &fixture, &targets, "old", 1).hits.len(), 1);
+    assert_eq!(search(&engine, &fixture, &targets, "needle", 2).hits.len(), 1);
+    assert_eq!(fixture.reads(), 1);
     fs::write(&wal, "changed WAL").unwrap();
-    engine
-        .search(&fixture, &targets, "needle", 3)
-        .unwrap();
-    assert_eq!(fixture.reads.load(Ordering::Relaxed), 2);
+    search(&engine, &fixture, &targets, "needle", 3);
+    assert_eq!(fixture.reads(), 2);
     fixture.write("one", "aaaa", &[message("new replacement text")]);
-    assert!(engine
-        .search(&fixture, &targets, "old", 4)
-        .unwrap()
-        .hits
-        .is_empty());
-    assert_eq!(
-        engine
-            .search(&fixture, &targets, "replacement", 5)
-            .unwrap()
-            .hits
-            .len(),
-        1
-    );
+    assert!(search(&engine, &fixture, &targets, "old", 4).hits.is_empty());
+    assert_eq!(search(&engine, &fixture, &targets, "replacement", 5).hits.len(), 1);
     fs::remove_file(fixture.file("one", "aaaa")).unwrap();
-    let result = engine
-        .search(&fixture, &targets, "replacement", 6)
-        .unwrap();
+    let result = search(&engine, &fixture, &targets, "replacement", 6);
     assert_eq!(result.skipped, 1);
     assert!(result.hits.is_empty());
 }
@@ -213,14 +179,14 @@ fn obsolete_search_stops_before_reading_more_sessions() {
         }
     }));
     let result = engine
-        .search(&fixture, &targets, "needle", 1)
+        .search(&fixture, &targets, "needle", 1, &|_| panic!("cancelled search must not preview"))
         .unwrap();
     assert!(result.cancelled);
     assert!(result.hits.is_empty());
-    assert_eq!(fixture.reads.load(Ordering::Relaxed), 1);
-    let stale = engine.search(&fixture, &targets, "needle", 1).unwrap();
-    assert!(stale.cancelled);
-    assert_eq!(fixture.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.reads(), 1);
+    assert_eq!(lock(&engine.documents).bytes(), 0, "过期请求读到的正文不能写入缓存");
+    assert!(search(&engine, &fixture, &targets, "needle", 1).cancelled);
+    assert_eq!(fixture.reads(), 1);
 }
 
 #[test]
@@ -230,43 +196,120 @@ fn literal_unicode_queries_preserve_original_snippet_and_blank_search_reads_noth
     fixture.write("one", "aaaa", &[message(&text)]);
     let engine = SearchEngine::new(2048);
     let targets = fixture.register(&engine);
-    assert!(engine
-        .search(&fixture, &targets, "  ", 1)
-        .unwrap()
-        .hits
-        .is_empty());
-    assert_eq!(fixture.reads.load(Ordering::Relaxed), 0);
+    assert!(search(&engine, &fixture, &targets, "  ", 1).hits.is_empty());
+    assert_eq!(fixture.reads(), 0);
     for (idx, query) in ["i", "abc", "[a].*", "😀"].into_iter().enumerate() {
-        let result = engine
-            .search(&fixture, &targets, query, (idx + 2) as u64)
-            .unwrap();
+        let result = search(&engine, &fixture, &targets, query, (idx + 2) as u64);
         assert_eq!(result.hits.len(), 1);
         assert!(result.hits[0].snippet.contains("😀İABC [a].*"));
         assert!(result.hits[0].snippet.starts_with('…'));
         assert!(result.hits[0].snippet.ends_with('…'));
     }
     assert!(engine
-        .search(&fixture, &targets, &"中".repeat(257), 10)
+        .search(&fixture, &targets, &"中".repeat(257), 10, &|_| {})
         .is_err());
     let serialized = serde_json::to_string(&fixture.catalog(true).unwrap()).unwrap();
     assert!(!serialized.contains("sourceFiles"));
 }
 
 #[test]
-fn memory_budget_evicts_old_documents_and_reloads_them() {
+fn previews_the_first_hit_and_the_first_page_before_the_full_result() {
+    let fixture = Fixture::new();
+    for index in 0..25 {
+        fixture.write("one", &format!("{index:04x}"), &[message("needle")]);
+    }
+    let engine = SearchEngine::new(1 << 20);
+    let targets = fixture.register(&engine);
+    let previews = RefCell::new(Vec::new());
+    let result = engine
+        .search(&fixture, &targets, "needle", 1, &|hits| previews.borrow_mut().push(hits.len()))
+        .unwrap();
+    assert_eq!(*previews.borrow(), PREVIEW_COUNTS);
+    assert_eq!(result.hits.len(), 25);
+}
+
+#[test]
+fn scopes_over_budget_keep_cached_documents_and_only_replace_idle_ones() {
     let fixture = Fixture::new();
     for id in ["aaaa", "bbbb", "cccc"] {
         fixture.write("one", id, &[message("needle with content")]);
     }
-    let engine = SearchEngine::new(64);
+    let unbounded = SearchEngine::new(1 << 20);
+    let targets = fixture.register(&unbounded);
+    search(&unbounded, &fixture, &targets, "needle", 1);
+    let limit = lock(&unbounded.documents).bytes() / 3 * 2;
+
+    let engine = SearchEngine::new(limit);
+    fixture.register(&engine);
+    let reads = |targets: &[SessionRef], generation| {
+        let before = fixture.reads();
+        assert_eq!(search(&engine, &fixture, targets, "needle", generation).hits.len(), targets.len());
+        assert!(lock(&engine.documents).bytes() <= limit);
+        fixture.reads() - before
+    };
+    assert_eq!(reads(&targets, 1), 3);
+    assert_eq!(reads(&targets, 2), 1, "顺序扫描不能把放得下的缓存也挤掉");
+    assert_eq!(reads(&targets[2..], 3), 1);
+    assert_eq!(reads(&targets[2..], 4), 0, "范围之外的旧缓存可以让位");
+}
+
+#[test]
+fn warmed_sessions_are_searched_without_reading_and_rebuilt_only_after_changes() {
+    let fixture = Fixture::new();
+    for id in ["aaaa", "bbbb"] {
+        fixture.write("one", id, &[message("needle")]);
+    }
+    let engine = SearchEngine::new(1 << 20);
     let targets = fixture.register(&engine);
-    engine
-        .search(&fixture, &targets, "needle", 1)
-        .unwrap();
-    assert!(engine.index.lock().unwrap().bytes <= 64);
-    let before = fixture.reads.load(Ordering::Relaxed);
-    engine
-        .search(&fixture, &targets, "needle", 2)
-        .unwrap();
-    assert!(fixture.reads.load(Ordering::Relaxed) > before);
+    let upkeep = || -> Vec<_> {
+        let sessions = fixture.catalog(true).unwrap().sessions;
+        sessions.iter().map(|meta| engine.upkeep(&fixture, meta)).collect()
+    };
+    assert_eq!(upkeep(), [Upkeep::Build, Upkeep::Build]);
+    let mut reader = DocumentReader::new().unwrap();
+    for meta in &fixture.catalog(true).unwrap().sessions {
+        engine.build(&fixture, meta, &mut reader, &|| false);
+    }
+    assert_eq!(upkeep(), [Upkeep::Nothing, Upkeep::Nothing]);
+    assert_eq!(search(&engine, &fixture, &targets, "needle", 1).hits.len(), 2);
+    assert_eq!(fixture.reads(), 2);
+    fixture.write("one", "aaaa", &[message("replaced text")]);
+    let changed = upkeep();
+    assert!(changed.contains(&Upkeep::Rebuild) && changed.contains(&Upkeep::Nothing));
+    assert_eq!(search(&engine, &fixture, &targets, "needle", 2).hits.len(), 1);
+    assert_eq!(fixture.reads(), 3);
+}
+
+#[test]
+fn warming_does_not_restore_a_session_removed_while_it_was_read() {
+    let engine = Arc::new(SearchEngine::new(1024));
+    let mut fixture = Fixture::new();
+    fixture.write("one", "aaaa", &[message("needle")]);
+    fixture.register(&engine);
+    let meta = fixture.catalog(true).unwrap().sessions.remove(0);
+    let scope = Scope::of(&fixture);
+    fixture.on_read = Some(Box::new({
+        let engine = engine.clone();
+        move || {
+            lock(&engine.catalogs).insert(scope.clone(), LocatedSessions::new());
+        }
+    }));
+    engine.build(&fixture, &meta, &mut DocumentReader::new().unwrap(), &|| false);
+    assert_eq!(fixture.reads(), 1);
+    assert_eq!(lock(&engine.documents).bytes(), 0);
+}
+
+#[test]
+fn warming_yields_to_foreground_requests_and_stops() {
+    let fixture = Fixture::new();
+    fixture.write("one", "aaaa", &[message("needle")]);
+    let engine = SearchEngine::new(1024);
+    fixture.register(&engine);
+    let foreground = engine.warming.foreground();
+    assert!(engine.warming.try_next().is_none());
+    drop(foreground);
+    assert!(matches!(engine.warming.next(), Some(warm::Task::Index("fixture", _))));
+    fixture.register(&engine);
+    engine.warming.stop();
+    assert!(engine.warming.next().is_none());
 }

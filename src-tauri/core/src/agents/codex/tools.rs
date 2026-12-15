@@ -39,6 +39,31 @@ impl ItemHeader<'_> {
     }
 }
 
+fn generated_image(item: &Value) -> Option<&str> {
+    item["result"].as_str().filter(|data| data.starts_with("iVBORw0KGgo"))
+}
+
+/// 命令和 MCP 调用总有结果块，其余执行记录只在保存了输出时才有。
+fn has_result(item: &Value) -> bool {
+    match item["type"].as_str() {
+        Some("CommandExecution" | "McpToolCall") => true,
+        Some("Extension") => match item["kind"].as_str() {
+            Some("web.search") => item["results"].is_array(),
+            Some("clock.sleep") => false,
+            Some("image_gen.generation") => generated_image(item).is_some() || !item["failure"].is_null(),
+            _ => !item["result"].is_null(),
+        },
+        _ => false,
+    }
+}
+
+/// 只含类型和标识的块，与 `blocks` 一一对应，供正文搜索保持事件位置。
+pub(super) fn outline(item: &Value) -> Vec<Value> {
+    let id = item["id"].as_str().unwrap_or_default();
+    let result = has_result(item).then(|| json!({"type":"tool_result","tool_use_id":id}));
+    std::iter::once(json!({"type":"tool_use","id":id})).chain(result).collect()
+}
+
 /// 调用与结果各自成块，顺序固定，延迟读取按下标取回；`view` 时只保留卡片标题所需字段。
 pub(super) fn blocks(item: &Value, view: bool) -> Vec<Value> {
     let id = item["id"].as_str().unwrap_or_default();
@@ -64,47 +89,46 @@ pub(super) fn blocks(item: &Value, view: bool) -> Vec<Value> {
                     tool_ops::promote_skill_text(&mut ops, body);
                 }
             }
-            ("exec_command", ops, json!({"cmd":command,"cwd":item["cwd"]}), Some(json!(output.unwrap_or_default())))
+            ("exec_command", ops, json!({"cmd":command,"cwd":item["cwd"]}), json!(output.unwrap_or_default()))
         }
-        Some("FileChange") => ("apply_patch", file_change_ops(&item["changes"]), item["changes"].clone(), None),
+        Some("FileChange") => ("apply_patch", file_change_ops(&item["changes"]), item["changes"].clone(), Value::Null),
         Some("ImageView") => {
             let path = item["path"].as_str().unwrap_or_default();
-            ("view_image", vec![Op::Image { path: image_path(path) }], json!({"path":path}), None)
+            ("view_image", vec![Op::Image { path: image_path(path) }], json!({"path":path}), Value::Null)
         }
         Some("McpToolCall") => {
             let arguments = parse_mcp_args(&item["arguments"]);
             let server = text(item, "server").unwrap_or("mcp");
             let tool = text(item, "tool").unwrap_or("?");
-            (tool, vec![mcp_operation(server, tool, &arguments)], arguments, Some(mcp_result(item)))
+            (tool, vec![mcp_operation(server, tool, &arguments)], arguments, mcp_result(item))
         }
         Some("Extension") => match (item["kind"].as_str(), &item["action"]) {
             (Some("web.search"), action) => {
-                let results = item["results"].as_array();
-                let (name, op) = web_action(action, text(item, "query"), results.map(Vec::len));
-                let output = results.map(|results| if view { Value::Null } else { json!(results) });
-                (name, op.into_iter().collect(), action.clone(), output)
+                let results = &item["results"];
+                let (name, op) = web_action(action, text(item, "query"), results.as_array().map(Vec::len));
+                (name, op.into_iter().collect(), action.clone(), if view { Value::Null } else { results.clone() })
             }
-            (Some("clock.sleep"), _) => ("sleep", vec![Op::Wait { seconds: item["durationMs"].as_f64().map(|ms| ms / 1000.0), target: None }], Value::Null, None),
+            (Some("clock.sleep"), _) => ("sleep", vec![Op::Wait { seconds: item["durationMs"].as_f64().map(|ms| ms / 1000.0), target: None }], Value::Null, Value::Null),
             (Some("image_gen.generation"), _) => {
                 let path = text(item, "savedPath");
-                let image = item["result"].as_str().filter(|data| data.starts_with("iVBORw0KGgo"));
-                let output = image.map(|data| {
-                    if view { Value::Null } else {
-                        json!([{
-                            "type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}
-                        }])
-                    }
-                }).or_else(|| item.get("failure").filter(|value| !value.is_null()).cloned());
+                let output = match generated_image(item) {
+                    Some(_) if view => Value::Null,
+                    Some(data) => json!([{
+                        "type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}
+                    }]),
+                    None => item["failure"].clone(),
+                };
                 ("image_gen", vec![Op::GenerateImage { path: path.map(Into::into) }],
                     json!({"revisedPrompt":item["revisedPrompt"],"savedPath":path}), output)
             }
             (kind, _) => (kind.unwrap_or("extension"), Vec::new(), item["action"].clone(),
-                item.get("result").filter(|result| !result.is_null()).map(|result| if view { Value::Null } else { result.clone() })),
+                if view { Value::Null } else { item["result"].clone() }),
         },
         _ => return Vec::new(),
     };
     let mut call = json!({"type":"tool_use","id":id,"name":name,"status":status});
-    let mut result = output.map(|content| json!({"type":"tool_result","tool_use_id":id,"is_error":status == "error","content":content}));
+    let mut result = has_result(item)
+        .then(|| json!({"type":"tool_result","tool_use_id":id,"is_error":status == "error","content":output}));
     if let Some(result) = &mut result {
         if status == "error" {
             if let Some(reason) = super::tool_output::error_reason(&result["content"]) {
