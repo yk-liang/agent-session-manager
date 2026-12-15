@@ -1,22 +1,23 @@
-//! 应用内更新状态机与 Tauri 命令入口。
-//! 由 Rust 后端统一收口检查、下载、Ed25519 验签、解包签名复核、原子替换与安全重启，
-//! 保持 WebView 最小权限面与严格生产 CSP。
+//! 应用内更新控制面与 Tauri 命令入口。
 
 pub mod preflight;
 mod relaunch;
+pub mod state;
 mod verify;
 
 use crate::{ConfigEditGuard, DeleteGuard};
-use preflight::UpdateEligibility;
 use semver::Version;
-use serde::Serialize;
+use state::{
+    artifact_id, CheckBegin, CheckResult, CheckSource, DownloadBegin, InstallStage, TaskErrorStage,
+    UpdateCandidate, UpdateInfo, UpdateState, UpdateStore,
+};
 use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -36,9 +37,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const COLLECTOR_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(150);
 
-/// 供 `scripts/rehearse-update.mjs` 执行的端到端真包演练核心：
-/// 在真实 `tauri-plugin-updater` 链路上验证回环清单拉取、Ed25519 验签与篡改拦截、
-/// 解包 `Info.plist` + `codesign --verify` 复核以及 `.app` 原子替换。
+/// 供 `scripts/rehearse-update.mjs` 执行的端到端真包演练核心。
 pub fn run_rehearsal(context: tauri::Context) {
     let required_env = |key: &str| {
         std::env::var(key)
@@ -115,7 +114,6 @@ pub fn run_rehearsal(context: tauri::Context) {
         assert!(downloaded_chunks > 0 && !bytes.is_empty());
         println!("Downloaded and Ed25519-verified {} bytes", bytes.len());
 
-        // 篡改 1 字节必须被 Ed25519 验签拒绝。
         let mut tampered = bytes.clone();
         let mid = tampered.len() / 2;
         tampered[mid] ^= 0xff;
@@ -136,11 +134,9 @@ pub fn run_rehearsal(context: tauri::Context) {
     });
 }
 
-/// 原子替换与重启前的退出锁；置位时禁止关闭窗口与退出应用，防止半途中断损坏应用。
 #[derive(Default)]
 pub struct UpdateInstallGuard(pub AtomicBool);
 
-/// 释放安装退出锁的 RAII 守卫，保证任意错误分支都会恢复窗口可关闭状态。
 struct InstallGuardLease<'a> {
     flag: &'a AtomicBool,
     active: bool,
@@ -166,142 +162,62 @@ impl Drop for InstallGuardLease<'_> {
     }
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateInfo {
-    pub current_version: String,
-    pub version: String,
-    pub pub_date: Option<String>,
-    pub notes: String,
-    pub release_url: String,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(
-    tag = "phase",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum UpdateSnapshot {
-    Idle,
-    Checking {
-        manual: bool,
-    },
-    UpToDate {
-        manual: bool,
-    },
-    Available {
-        info: UpdateInfo,
-        eligibility: UpdateEligibility,
-    },
-    Downloading {
-        info: UpdateInfo,
-        downloaded_bytes: u64,
-        total_bytes: Option<u64>,
-    },
-    ReadyToInstall {
-        info: UpdateInfo,
-    },
-    Installing {
-        info: UpdateInfo,
-        /// `verifying` | `replacing` | `restarting`
-        stage: String,
-    },
-    /// 磁盘上的 `.app` 已完成原子替换，仅自动重启步骤未能完成；禁止再次触发下载或替换。
-    InstalledPendingRestart {
-        info: UpdateInfo,
-        message: String,
-    },
-    Error {
-        manual: bool,
-        /// `check` | `download` | `verify` | `install`
-        stage: String,
-        message: String,
-        info: Option<UpdateInfo>,
-        release_url: String,
-        /// 当手动复检失败但内存中仍保留已通过验签的可安装包时，提供给前端离线安装入口。
-        ready_info: Option<UpdateInfo>,
-    },
-}
-
-/// 推给前端的完整更新状态（携带当前运行版本号与单调递增序号，拒绝旧快照倒灌）。
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateStatus {
-    pub seq: u64,
-    pub current_version: String,
-    #[serde(flatten)]
-    pub snapshot: UpdateSnapshot,
-}
-
-/// 将已验签的更新包字节与其对应的 `Update` 验签上下文成对缓存，防止同版本重打资产导致上下文错配。
-struct DownloadedPackage {
-    update: Update,
-    info: UpdateInfo,
-    bytes: Vec<u8>,
-}
-
 #[derive(Default)]
-struct Inner {
-    seq: u64,
-    snapshot: UpdateSnapshot,
-    available_update: Option<Update>,
-    available_info: Option<UpdateInfo>,
-    downloaded_package: Option<DownloadedPackage>,
-    installed_app_path: Option<PathBuf>,
+struct ManagerInner {
+    store: UpdateStore<Update>,
     download_task: Option<tauri::async_runtime::JoinHandle<()>>,
-    download_generation: u64,
-    check_generation: u64,
-    /// 静默检查进行期间若用户又主动触发手动检查，置 true 以确保结果必然给出明确用户反馈。
-    pending_manual_check: bool,
-    allow_loopback_http: bool,
 }
 
-impl Inner {
-    fn current_status(&self, app: &AppHandle) -> UpdateStatus {
-        status_of(app, self.seq, self.snapshot.clone())
-    }
-
-    fn advance(&mut self, app: &AppHandle, snapshot: UpdateSnapshot) -> UpdateStatus {
-        self.seq = self.seq.saturating_add(1);
-        self.snapshot = snapshot.clone();
-        status_of(app, self.seq, snapshot)
-    }
-}
-
-impl Default for UpdateSnapshot {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
-
-/// 受控更新状态机，托管为 Tauri 全局状态。
 #[derive(Default)]
 pub struct UpdateManager {
-    inner: Mutex<Inner>,
+    inner: Mutex<ManagerInner>,
 }
 
 impl UpdateManager {
-    pub fn current_status(&self, app: &AppHandle) -> UpdateStatus {
+    pub fn current_state(&self, app: &AppHandle) -> UpdateState {
+        let version = current_version(app);
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.current_status(app)
+        inner.store.snapshot(&version)
     }
 
-    fn set_and_emit(&self, app: &AppHandle, snapshot: UpdateSnapshot) -> UpdateStatus {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let status = inner.advance(app, snapshot);
-        drop(inner);
-        let _ = app.emit("app-update-state", &status);
-        status
+    fn emit(&self, app: &AppHandle, state: &UpdateState) {
+        let _ = app.emit("app-update-state", state);
+    }
+
+    fn finish_check(
+        &self,
+        app: &AppHandle,
+        generation: u64,
+        result: CheckResult<Update>,
+    ) -> UpdateState {
+        let version = current_version(app);
+        let checked_at = now_unix_ms();
+        let (state, emitted) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match inner
+                .store
+                .finish_check(&version, generation, result, checked_at)
+            {
+                Some(state) => (state, true),
+                None => (inner.store.snapshot(&version), false),
+            }
+        };
+        if emitted {
+            self.emit(app, &state);
+        }
+        state
     }
 }
 
-fn status_of(app: &AppHandle, seq: u64, snapshot: UpdateSnapshot) -> UpdateStatus {
-    UpdateStatus {
-        seq,
-        current_version: app.package_info().version.to_string(),
-        snapshot,
-    }
+fn current_version(app: &AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn is_loopback_host(url: &Url) -> bool {
@@ -320,20 +236,15 @@ fn is_safe_loopback_url(url: &Url) -> bool {
         && is_loopback_host(url)
 }
 
-/// 解析 `ASM_UPDATER_TEST_ENDPOINT` 本机回环演练覆盖地址；非回环或带凭据的地址一律拒绝。
 pub(crate) fn parse_test_endpoint(raw: &str) -> Option<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let parsed = Url::parse(trimmed).ok()?;
-    if !is_safe_loopback_url(&parsed) {
-        return None;
-    }
-    Some(parsed)
+    is_safe_loopback_url(&parsed).then_some(parsed)
 }
 
-/// 生产模式强制所有请求与重定向均使用 HTTPS；回环演练模式强制首跳与重定向均仅允许无凭据本机回环地址。
 fn configure_http_client(
     builder: reqwest::ClientBuilder,
     is_loopback_test: bool,
@@ -345,7 +256,9 @@ fn configure_http_client(
             } else if is_safe_loopback_url(attempt.url()) {
                 attempt.follow()
             } else {
-                attempt.error("loopback update mode forbids redirecting to non-loopback or credentialed URL")
+                attempt.error(
+                    "loopback update mode forbids redirecting to non-loopback or credentialed URL",
+                )
             }
         }))
     } else {
@@ -353,13 +266,14 @@ fn configure_http_client(
     }
 }
 
-/// 生产模式严格要求下载链接为 HTTPS；回环演练模式要求首跳与重定向均严格落在无凭据 loopback 主机。
 pub(crate) fn validate_download_url(url: &Url, is_loopback_test: bool) -> Result<(), String> {
     if is_loopback_test {
         if is_safe_loopback_url(url) {
             return Ok(());
         }
-        eprintln!("Rejected non-loopback or credentialed update download URL in loopback rehearsal mode: {url}");
+        eprintln!(
+            "Rejected non-loopback or credentialed update download URL in loopback rehearsal mode: {url}"
+        );
         return Err("演练模式下更新包下载地址必须为无凭据的本机回环地址，已拒绝下载。".into());
     }
     if url.scheme() == "https" {
@@ -415,45 +329,6 @@ fn is_stable_newer_version(current: &Version, candidate: &Version) -> bool {
     candidate.pre.is_empty() && candidate > current
 }
 
-/// 判断已缓存的已验签更新包与新拉取的清单是否指向同一版本、同一签名与同一资产 URL。
-fn same_release_artifact(
-    cached_version: &str,
-    cached_signature: &str,
-    cached_url: &Url,
-    new_version: &str,
-    new_signature: &str,
-    new_url: &Url,
-) -> bool {
-    cached_version == new_version
-        && cached_signature == new_signature
-        && cached_url == new_url
-}
-
-/// 判断某个快照下是否允许启动 `download_update`（拒绝 `Checking`/`Idle`/`UpToDate`/`InstalledPendingRestart`）。
-fn can_start_download_from(snapshot: &UpdateSnapshot) -> bool {
-    matches!(snapshot, UpdateSnapshot::Available { .. })
-        || matches!(
-            snapshot,
-            UpdateSnapshot::Error {
-                stage,
-                info: Some(_),
-                ..
-            } if matches!(stage.as_str(), "download" | "verify" | "install")
-        )
-}
-
-/// 判断某个快照下是否允许执行 `install_and_restart_update`（仅允许 `ReadyToInstall` 或保留了离线就绪包的复检错误态）。
-fn can_install_from(snapshot: &UpdateSnapshot) -> bool {
-    matches!(
-        snapshot,
-        UpdateSnapshot::ReadyToInstall { .. }
-            | UpdateSnapshot::Error {
-                ready_info: Some(_),
-                ..
-            }
-    )
-}
-
 fn format_check_error(error: &tauri_plugin_updater::Error) -> String {
     match error {
         tauri_plugin_updater::Error::ReleaseNotFound => {
@@ -473,22 +348,22 @@ fn format_check_error(error: &tauri_plugin_updater::Error) -> String {
     }
 }
 
-fn format_download_error(error: &tauri_plugin_updater::Error) -> (&'static str, String) {
+fn format_download_error(error: &tauri_plugin_updater::Error) -> (TaskErrorStage, String) {
     match error {
         tauri_plugin_updater::Error::Minisign(_)
         | tauri_plugin_updater::Error::Base64(_)
         | tauri_plugin_updater::Error::SignatureUtf8(_)
         | tauri_plugin_updater::Error::MissingSignedVersion
         | tauri_plugin_updater::Error::SignedVersionMismatch { .. } => (
-            "verify",
+            TaskErrorStage::Verify,
             "更新包签名校验未通过，已自动放弃安装，原有应用未受影响。".into(),
         ),
         tauri_plugin_updater::Error::Reqwest(err) if err.is_timeout() => (
-            "download",
+            TaskErrorStage::Download,
             "下载更新超时，请检查网络或代理设置后重试。".into(),
         ),
         _ => (
-            "download",
+            TaskErrorStage::Download,
             "下载更新包失败，原有应用未受影响，请重试或前往 GitHub 手动下载。".into(),
         ),
     }
@@ -513,50 +388,35 @@ fn format_install_error(error: &tauri_plugin_updater::Error) -> String {
 }
 
 #[tauri::command]
-pub fn get_update_state(app: AppHandle, manager: tauri::State<'_, UpdateManager>) -> UpdateStatus {
-    manager.current_status(&app)
+pub fn get_update_state(app: AppHandle, manager: tauri::State<'_, UpdateManager>) -> UpdateState {
+    manager.current_state(&app)
 }
 
 #[tauri::command]
 pub async fn check_for_update(
     app: AppHandle,
     manager: tauri::State<'_, UpdateManager>,
-    manual: bool,
-) -> Result<UpdateStatus, String> {
-    let (previous, check_gen, checking_status) = {
+    source: CheckSource,
+) -> Result<UpdateState, String> {
+    let version = current_version(&app);
+    let check_gen = {
         let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match &inner.snapshot {
-            UpdateSnapshot::Checking { manual: in_flight_manual } => {
-                // 若后台静默检查正在进行中而用户此时发起了手动检查，将其升级为手动语义，
-                // 保证结束时必然输出 UpToDate 或 Error 而不会落回 Idle 让弹窗一直转圈。
-                if manual && !*in_flight_manual {
-                    inner.pending_manual_check = true;
-                    let status = inner.advance(&app, UpdateSnapshot::Checking { manual: true });
-                    drop(inner);
-                    let _ = app.emit("app-update-state", &status);
-                    return Ok(status);
+        match inner.store.begin_check(&version, source) {
+            CheckBegin::Started { generation, state } => {
+                drop(inner);
+                manager.emit(&app, &state);
+                generation
+            }
+            CheckBegin::Coalesced { state, upgraded } => {
+                drop(inner);
+                if upgraded {
+                    manager.emit(&app, &state);
                 }
-                return Ok(inner.current_status(&app));
+                return Ok(state);
             }
-            UpdateSnapshot::Downloading { .. }
-            | UpdateSnapshot::Installing { .. }
-            | UpdateSnapshot::InstalledPendingRestart { .. } => {
-                return Ok(inner.current_status(&app));
-            }
-            UpdateSnapshot::ReadyToInstall { .. } if !manual => {
-                return Ok(inner.current_status(&app));
-            }
-            other => {
-                let prev = other.clone();
-                inner.check_generation = inner.check_generation.wrapping_add(1);
-                inner.pending_manual_check = manual;
-                let status = inner.advance(&app, UpdateSnapshot::Checking { manual });
-                (prev, inner.check_generation, status)
-            }
+            CheckBegin::Skipped(state) => return Ok(state),
         }
     };
-
-    let _ = app.emit("app-update-state", &checking_status);
 
     let (endpoint, is_loopback_test) = resolve_manifest_endpoint();
     let mut builder = app
@@ -565,162 +425,69 @@ pub async fn check_for_update(
         .configure_client(move |client| configure_http_client(client, is_loopback_test))
         .version_comparator(|current, release| is_stable_newer_version(&current, &release.version));
     if is_loopback_test {
-        // 本机回环演练禁用系统代理，避免本机代理劫持 127.0.0.1。
         builder = builder.no_proxy();
     }
-    let updater = match builder.endpoints(vec![endpoint]).and_then(|b| b.build()) {
-        Ok(updater) => updater,
+
+    let result = match builder.endpoints(vec![endpoint]).and_then(|b| b.build()) {
         Err(error) => {
             eprintln!("Failed to initialize updater client: {error}");
-            return Ok(finish_check_error(
-                &app,
-                &manager,
-                check_gen,
-                previous,
-                "更新组件初始化失败，请稍后重试或前往 GitHub 手动下载。".into(),
-                RELEASES_LATEST_URL.into(),
-            ));
+            CheckResult::Error {
+                message: "更新组件初始化失败，请稍后重试或前往 GitHub 手动下载。".into(),
+                release_url: RELEASES_LATEST_URL.into(),
+            }
         }
-    };
-
-    match updater.check().await {
-        Ok(Some(update)) => {
-            if let Err(message) = validate_download_url(&update.download_url, is_loopback_test) {
-                return Ok(finish_check_error(
-                    &app,
-                    &manager,
-                    check_gen,
-                    previous,
+        Ok(updater) => match updater.check().await {
+            Ok(Some(update)) => match validate_download_url(&update.download_url, is_loopback_test)
+            {
+                Err(message) => CheckResult::Error {
                     message,
-                    release_url_for(&update.version),
-                ));
-            }
-
-            let info = UpdateInfo {
-                current_version: update.current_version.clone(),
-                version: update.version.clone(),
-                pub_date: update.date.map(|d| d.to_string()),
-                notes: update.body.clone().unwrap_or_default(),
-                release_url: release_url_for(&update.version),
-            };
-            let eligibility = preflight::inspect_current_target(has_configured_pubkey(&app));
-
-            let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.check_generation != check_gen {
-                return Ok(inner.current_status(&app));
-            }
-            inner.pending_manual_check = false;
-
-            // 仅当远端版本、签名与下载地址与已缓存包完全一致时才保留就绪态，
-            // 避免同版本附件被重打后出现旧字节配新签名上下文的验签失败。
-            let keep_cached = inner.downloaded_package.as_ref().is_some_and(|cached| {
-                same_release_artifact(
-                    &cached.info.version,
-                    &cached.update.signature,
-                    &cached.update.download_url,
-                    &info.version,
-                    &update.signature,
-                    &update.download_url,
-                )
-            });
-            if keep_cached {
-                if let Some(cached) = inner.downloaded_package.as_mut() {
-                    cached.info = info.clone();
+                    release_url: release_url_for(&update.version),
+                },
+                Ok(()) => {
+                    let info = UpdateInfo {
+                        artifact_id: artifact_id(
+                            &update.version,
+                            &update.signature,
+                            update.download_url.as_str(),
+                        ),
+                        current_version: update.current_version.clone(),
+                        version: update.version.clone(),
+                        pub_date: update.date.map(|d| d.to_string()),
+                        notes: update.body.clone().unwrap_or_default(),
+                        release_url: release_url_for(&update.version),
+                    };
+                    let candidate = UpdateCandidate {
+                        info,
+                        eligibility: preflight::inspect_current_target(has_configured_pubkey(&app)),
+                    };
+                    CheckResult::Available {
+                        candidate,
+                        payload: update,
+                        allow_loopback_http: is_loopback_test,
+                    }
                 }
-                inner.available_update = Some(update);
-                inner.available_info = Some(info.clone());
-                inner.allow_loopback_http = is_loopback_test;
-                let status = inner.advance(&app, UpdateSnapshot::ReadyToInstall { info });
-                drop(inner);
-                let _ = app.emit("app-update-state", &status);
-                return Ok(status);
+            },
+            Ok(None) => CheckResult::UpToDate,
+            Err(error) => {
+                eprintln!("Update check failed: {error}");
+                CheckResult::Error {
+                    message: format_check_error(&error),
+                    release_url: RELEASES_LATEST_URL.into(),
+                }
             }
-
-            inner.available_update = Some(update);
-            inner.available_info = Some(info.clone());
-            inner.downloaded_package = None;
-            inner.allow_loopback_http = is_loopback_test;
-            let status = inner.advance(&app, UpdateSnapshot::Available { info, eligibility });
-            drop(inner);
-            let _ = app.emit("app-update-state", &status);
-            Ok(status)
-        }
-        Ok(None) => {
-            let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.check_generation != check_gen {
-                return Ok(inner.current_status(&app));
-            }
-            let effective_manual = inner.pending_manual_check;
-            inner.pending_manual_check = false;
-            inner.available_update = None;
-            inner.available_info = None;
-            inner.downloaded_package = None;
-            let snapshot = if effective_manual {
-                UpdateSnapshot::UpToDate { manual: true }
-            } else {
-                UpdateSnapshot::Idle
-            };
-            let status = inner.advance(&app, snapshot);
-            drop(inner);
-            let _ = app.emit("app-update-state", &status);
-            Ok(status)
-        }
-        Err(error) => {
-            eprintln!("Update check failed: {error}");
-            Ok(finish_check_error(
-                &app,
-                &manager,
-                check_gen,
-                previous,
-                format_check_error(&error),
-                RELEASES_LATEST_URL.into(),
-            ))
-        }
-    }
-}
-
-fn finish_check_error(
-    app: &AppHandle,
-    manager: &UpdateManager,
-    check_gen: u64,
-    previous: UpdateSnapshot,
-    message: String,
-    release_url: String,
-) -> UpdateStatus {
-    let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if inner.check_generation != check_gen {
-        return inner.current_status(app);
-    }
-    let effective_manual = inner.pending_manual_check;
-    inner.pending_manual_check = false;
-    let ready_info = inner
-        .downloaded_package
-        .as_ref()
-        .map(|cached| cached.info.clone());
-    let next = if effective_manual {
-        UpdateSnapshot::Error {
-            manual: true,
-            stage: "check".into(),
-            message,
-            info: None,
-            release_url,
-            ready_info,
-        }
-    } else {
-        // 后台静默复检失败时保留先前状态（例如已经发现的 Available）。
-        previous
+        },
     };
-    let status = inner.advance(app, next);
-    drop(inner);
-    let _ = app.emit("app-update-state", &status);
-    status
+
+    Ok(manager.finish_check(&app, check_gen, result))
 }
 
 #[tauri::command]
 pub async fn download_update(
     app: AppHandle,
     manager: tauri::State<'_, UpdateManager>,
-) -> Result<UpdateStatus, String> {
+    artifact_id: String,
+    replace_ready_artifact_id: Option<String>,
+) -> Result<UpdateState, String> {
     if app.state::<DeleteGuard>().0.load(Ordering::SeqCst) {
         return Err("删除仍在进行，请完成后再更新。".into());
     }
@@ -735,51 +502,36 @@ pub async fn download_update(
             .unwrap_or_else(|| "当前运行环境不支持应用内更新，请前往 GitHub 手动下载。".into()));
     }
 
-    let (mut update, info, generation, initial) = {
+    let version = current_version(&app);
+    let (mut update, info, task_id, initial) = {
         let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match &inner.snapshot {
-            UpdateSnapshot::Downloading { .. }
-            | UpdateSnapshot::ReadyToInstall { .. }
-            | UpdateSnapshot::Installing { .. }
-            | UpdateSnapshot::InstalledPendingRestart { .. } => {
-                return Ok(inner.current_status(&app));
+        let begun = inner.store.begin_download(
+            &version,
+            &artifact_id,
+            replace_ready_artifact_id.as_deref(),
+            |payload, allow_loopback| validate_download_url(&payload.download_url, allow_loopback),
+        )?;
+        match begun {
+            DownloadBegin::AlreadyActive(state) => return Ok(state),
+            DownloadBegin::Started {
+                task_id,
+                payload,
+                info,
+                state,
+            } => {
+                if let Some(previous_task) = inner.download_task.take() {
+                    previous_task.abort();
+                }
+                (payload, info, task_id, state)
             }
-            snapshot if !can_start_download_from(snapshot) => {
-                return Err("当前状态不支持开始下载，请先完成更新检查。".into());
-            }
-            _ => {}
         }
-        let Some(update) = inner.available_update.clone() else {
-            return Err("当前没有可下载的新版本，请先检查更新。".into());
-        };
-        let Some(info) = inner.available_info.clone() else {
-            return Err("当前没有可下载的新版本，请先检查更新。".into());
-        };
-        validate_download_url(&update.download_url, inner.allow_loopback_http)?;
-
-        inner.check_generation = inner.check_generation.wrapping_add(1);
-        inner.pending_manual_check = false;
-        inner.download_generation = inner.download_generation.wrapping_add(1);
-        let generation = inner.download_generation;
-        if let Some(previous_task) = inner.download_task.take() {
-            previous_task.abort();
-        }
-        inner.downloaded_package = None;
-        let initial = inner.advance(
-            &app,
-            UpdateSnapshot::Downloading {
-                info: info.clone(),
-                downloaded_bytes: 0,
-                total_bytes: None,
-            },
-        );
-        (update, info, generation, initial)
     };
 
     update.timeout = Some(DOWNLOAD_TIMEOUT);
-    let _ = app.emit("app-update-state", &initial);
+    manager.emit(&app, &initial);
 
     let task_app = app.clone();
+    let task_version = version.clone();
     let task_info = info.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let mut downloaded: u64 = 0;
@@ -794,105 +546,113 @@ pub async fn download_update(
                     }
                     last_emit = Instant::now();
                     let manager = task_app.state::<UpdateManager>();
-                    let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if inner.download_generation != generation {
-                        return;
+                    let state = {
+                        let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        inner.store.update_download_progress(
+                            &task_version,
+                            task_id,
+                            downloaded,
+                            content_length,
+                        )
+                    };
+                    if let Some(state) = state {
+                        manager.emit(&task_app, &state);
                     }
-                    let status = inner.advance(
-                        &task_app,
-                        UpdateSnapshot::Downloading {
-                            info: task_info.clone(),
-                            downloaded_bytes: downloaded,
-                            total_bytes: content_length,
-                        },
-                    );
-                    drop(inner);
-                    let _ = task_app.emit("app-update-state", &status);
                 },
                 || {},
             )
             .await;
 
         let manager = task_app.state::<UpdateManager>();
-        let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.download_generation != generation {
-            return;
-        }
-        inner.download_task = None;
-
-        let next = match result {
-            Ok(bytes) => {
-                inner.downloaded_package = Some(DownloadedPackage {
-                    update,
-                    info: task_info.clone(),
-                    bytes,
-                });
-                UpdateSnapshot::ReadyToInstall { info: task_info }
+        let state = {
+            let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !inner.store.is_active_download(task_id) {
+                return;
             }
-            Err(error) => {
-                eprintln!("Update download or signature verification failed: {error}");
-                let (stage, message) = format_download_error(&error);
-                UpdateSnapshot::Error {
-                    manual: true,
-                    stage: stage.into(),
-                    message,
-                    info: Some(task_info.clone()),
-                    release_url: task_info.release_url,
-                    ready_info: None,
+            inner.download_task = None;
+            match result {
+                Ok(bytes) => {
+                    inner
+                        .store
+                        .finish_download_ok(&task_version, task_id, update, task_info, bytes)
+                }
+                Err(error) => {
+                    eprintln!("Update download or signature verification failed: {error}");
+                    let (stage, message) = format_download_error(&error);
+                    inner.store.finish_download_err(
+                        &task_version,
+                        task_id,
+                        stage,
+                        task_info,
+                        message,
+                    )
                 }
             }
         };
-        let status = inner.advance(&task_app, next);
-        drop(inner);
-        let _ = task_app.emit("app-update-state", &status);
+        if let Some(state) = state {
+            manager.emit(&task_app, &state);
+        }
     });
 
     let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if inner.download_generation == generation
-        && matches!(inner.snapshot, UpdateSnapshot::Downloading { .. })
-    {
+    if inner.store.is_active_download(task_id) {
         inner.download_task = Some(handle);
     } else {
         handle.abort();
     }
-    Ok(inner.current_status(&app))
+    Ok(inner.store.snapshot(&version))
 }
 
 #[tauri::command]
 pub fn cancel_update_download(
     app: AppHandle,
     manager: tauri::State<'_, UpdateManager>,
-) -> Result<UpdateStatus, String> {
-    let pubkey_configured = has_configured_pubkey(&app);
-    let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if !matches!(inner.snapshot, UpdateSnapshot::Downloading { .. }) {
-        return Ok(inner.current_status(&app));
-    }
-    inner.check_generation = inner.check_generation.wrapping_add(1);
-    inner.download_generation = inner.download_generation.wrapping_add(1);
-    if let Some(task) = inner.download_task.take() {
-        task.abort();
-    }
-    inner.downloaded_package = None;
-    let next = match inner.available_info.clone() {
-        Some(info) => UpdateSnapshot::Available {
-            info,
-            eligibility: preflight::inspect_current_target(pubkey_configured),
-        },
-        None => UpdateSnapshot::Idle,
+    task_id: u64,
+) -> Result<UpdateState, String> {
+    let version = current_version(&app);
+    let eligibility = preflight::inspect_current_target(has_configured_pubkey(&app));
+    let (state, emitted) = {
+        let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = inner
+            .store
+            .cancel_download(&version, task_id, Some(eligibility))
+        {
+            if let Some(task) = inner.download_task.take() {
+                task.abort();
+            }
+            (state, true)
+        } else {
+            (inner.store.snapshot(&version), false)
+        }
     };
-    let status = inner.advance(&app, next);
-    drop(inner);
-    let _ = app.emit("app-update-state", &status);
-    Ok(status)
+    if emitted {
+        manager.emit(&app, &state);
+    }
+    Ok(state)
+}
+
+#[tauri::command]
+pub fn discard_ready_update(
+    app: AppHandle,
+    manager: tauri::State<'_, UpdateManager>,
+    artifact_id: String,
+) -> Result<UpdateState, String> {
+    let version = current_version(&app);
+    let state = {
+        let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.store.discard_ready(&version, &artifact_id)?
+    };
+    manager.emit(&app, &state);
+    Ok(state)
 }
 
 #[tauri::command]
 pub async fn install_and_restart_update(
     app: AppHandle,
     manager: tauri::State<'_, UpdateManager>,
+    artifact_id: String,
     discard_config_draft: bool,
-) -> Result<(), String> {
+) -> Result<UpdateState, String> {
     if app.state::<DeleteGuard>().0.load(Ordering::SeqCst) {
         return Err("删除仍在进行，请完成后再安装更新。".into());
     }
@@ -915,38 +675,18 @@ pub async fn install_and_restart_update(
         .map(PathBuf::from)
         .ok_or_else(|| "无法定位已安装应用路径，请前往 GitHub 手动下载。".to_string())?;
 
-    let (update, bytes, info, verifying_status) = {
+    let version = current_version(&app);
+    let (pkg, verifying_state) = {
         let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(inner.snapshot, UpdateSnapshot::Installing { .. }) {
-            return Err("更新正在安装中，请稍候。".into());
-        }
-        if matches!(
-            inner.snapshot,
-            UpdateSnapshot::InstalledPendingRestart { .. }
-        ) {
-            return Err("新版本已完成替换安装，请直接重启或手动退出后重新打开应用。".into());
-        }
-        if !can_install_from(&inner.snapshot) {
-            return Err("当前状态不可直接安装，请先完成更新下载。".into());
-        }
-        let Some(pkg) = inner.downloaded_package.take() else {
-            return Err("更新包尚未下载就绪，请重新下载。".into());
-        };
-        inner.check_generation = inner.check_generation.wrapping_add(1);
-        inner.pending_manual_check = false;
-        let status = inner.advance(
-            &app,
-            UpdateSnapshot::Installing {
-                info: pkg.info.clone(),
-                stage: "verifying".into(),
-            },
-        );
-        (pkg.update, pkg.bytes, pkg.info, status)
+        inner.store.begin_install(&version, &artifact_id)?
     };
+    let update = pkg.payload;
+    let bytes = pkg.bytes;
+    let info = pkg.info;
 
     let install_guard_state = app.state::<UpdateInstallGuard>();
     let guard = InstallGuardLease::acquire(&install_guard_state.0);
-    let _ = app.emit("app-update-state", &verifying_status);
+    manager.emit(&app, &verifying_state);
 
     let expected_bundle_id = app.config().identifier.clone();
     let expected_version = info.version.clone();
@@ -959,31 +699,26 @@ pub async fn install_and_restart_update(
     let bytes = match verify_result {
         Ok(bytes) => bytes,
         Err(message) => {
-            manager.set_and_emit(
-                &app,
-                UpdateSnapshot::Error {
-                    manual: true,
-                    stage: "verify".into(),
-                    message: message.clone(),
-                    info: Some(info.clone()),
-                    release_url: info.release_url,
-                    ready_info: None,
-                },
-            );
-            return Err(message);
+            let failed = {
+                let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner
+                    .store
+                    .fail_install(&version, TaskErrorStage::Verify, info, message)
+            };
+            manager.emit(&app, &failed);
+            return Ok(failed);
         }
     };
 
-    manager.set_and_emit(
-        &app,
-        UpdateSnapshot::Installing {
-            info: info.clone(),
-            stage: "replacing".into(),
-        },
-    );
+    let replacing = {
+        let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .store
+            .set_install_stage(&version, info.clone(), InstallStage::Replacing)
+    };
+    manager.emit(&app, &replacing);
 
-    // `update.install` 在需要管理员授权时会回调主线程执行 AppleScript，
-    // 必须放在阻塞线程池中运行，避免阻塞主线程导致死锁。
+    // `update.install` 申请管理员权限时会回调主线程执行 AppleScript，必须放在阻塞线程池中执行。
     let install_result = crate::run_backend(move || {
         update.install(&bytes).map_err(|error| {
             eprintln!("Update install failed: {error}");
@@ -993,38 +728,24 @@ pub async fn install_and_restart_update(
     .await;
 
     if let Err(message) = install_result {
-        manager.set_and_emit(
-            &app,
-            UpdateSnapshot::Error {
-                manual: true,
-                stage: "install".into(),
-                message: message.clone(),
-                info: Some(info.clone()),
-                release_url: info.release_url,
-                ready_info: None,
-            },
-        );
-        return Err(message);
+        let failed = {
+            let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner
+                .store
+                .fail_install(&version, TaskErrorStage::Install, info, message)
+        };
+        manager.emit(&app, &failed);
+        return Ok(failed);
     }
 
-    // 磁盘上的 .app 已替换完成：清理下载缓存并记住安装路径，此后禁止再引导重新下载。
-    let restarting_status = {
+    let restarting = {
         let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.available_update = None;
-        inner.available_info = Some(info.clone());
-        inner.downloaded_package = None;
-        inner.installed_app_path = Some(target_app_path.clone());
-        inner.advance(
-            &app,
-            UpdateSnapshot::Installing {
-                info: info.clone(),
-                stage: "restarting".into(),
-            },
-        )
+        inner
+            .store
+            .mark_replaced_restarting(&version, info.clone(), target_app_path.clone())
     };
-    let _ = app.emit("app-update-state", &restarting_status);
+    manager.emit(&app, &restarting);
 
-    // 同步等待进程内用量采集线程退出（最多 3 秒），尽量让 SQLite 事务干净落盘。
     let stop_app = app.clone();
     let stopped_cleanly = crate::run_backend(move || {
         Ok(stop_app
@@ -1042,31 +763,27 @@ pub async fn install_and_restart_update(
 
     if let Err(message) = relaunch::spawn_relaunch_after_exit(&target_app_path, std::process::id())
     {
-        manager.set_and_emit(
-            &app,
-            UpdateSnapshot::InstalledPendingRestart {
-                info,
-                message: message.clone(),
-            },
-        );
-        return Err(message);
+        let pending = {
+            let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.store.mark_pending_restart(&version, info, message)
+        };
+        manager.emit(&app, &pending);
+        return Ok(pending);
     }
 
     app.state::<ConfigEditGuard>().0.store(0, Ordering::SeqCst);
     guard.release_for_exit();
     app.exit(0);
-    Ok(())
+    Ok(restarting)
 }
 
-/// 当 `.app` 已成功替换但自动重启辅助进程启动失败时，仅重试拉起新版或退出应用，不重新下载；
-/// 依然遵守删除锁、配置操作锁与未保存草稿保护，防止收起弹窗后新编辑的配置丢失。
 #[tauri::command]
 pub fn relaunch_installed_update(
     app: AppHandle,
     manager: tauri::State<'_, UpdateManager>,
     quit_only: bool,
     discard_config_draft: bool,
-) -> Result<(), String> {
+) -> Result<UpdateState, String> {
     if app.state::<DeleteGuard>().0.load(Ordering::SeqCst) {
         return Err("删除仍在进行，请完成后再重启或退出应用。".into());
     }
@@ -1078,26 +795,23 @@ pub fn relaunch_installed_update(
         return Err("配置页有未保存的修改，请先保存或确认放弃后再重启或退出应用。".into());
     }
 
-    let (info, app_path) = {
+    let version = current_version(&app);
+    let (info, app_path, snapshot) = {
         let inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let UpdateSnapshot::InstalledPendingRestart { info, .. } = &inner.snapshot else {
-            return Err("当前不处于等待重启的已安装状态。".into());
-        };
-        (info.clone(), inner.installed_app_path.clone())
+        let (info, app_path) = inner.store.relaunch_target()?;
+        (info, app_path, inner.store.snapshot(&version))
     };
 
     if !quit_only {
         let target = app_path
             .ok_or_else(|| "无法定位已安装应用路径，请手动退出后重新打开应用。".to_string())?;
         if let Err(message) = relaunch::spawn_relaunch_after_exit(&target, std::process::id()) {
-            manager.set_and_emit(
-                &app,
-                UpdateSnapshot::InstalledPendingRestart {
-                    info,
-                    message: message.clone(),
-                },
-            );
-            return Err(message);
+            let pending = {
+                let mut inner = manager.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.store.mark_pending_restart(&version, info, message)
+            };
+            manager.emit(&app, &pending);
+            return Ok(pending);
         }
     }
 
@@ -1106,22 +820,12 @@ pub fn relaunch_installed_update(
         .0
         .store(false, Ordering::SeqCst);
     app.exit(0);
-    Ok(())
+    Ok(snapshot)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_info(version: &str) -> UpdateInfo {
-        UpdateInfo {
-            current_version: "0.1.41".into(),
-            version: version.into(),
-            pub_date: Some("2026-12-12T08:00:00Z".into()),
-            notes: "## Release".into(),
-            release_url: format!("https://github.com/yk-liang/agent-session-manager/releases/tag/v{version}"),
-        }
-    }
 
     #[test]
     fn test_endpoint_override_allows_only_loopback_without_credentials() {
@@ -1137,7 +841,10 @@ mod tests {
 
     #[test]
     fn download_url_enforces_https_in_production_and_loopback_only_in_test_mode() {
-        let https_url = Url::parse("https://github.com/yk-liang/agent-session-manager/releases/download/v0.1.42/app.tar.gz").unwrap();
+        let https_url = Url::parse(
+            "https://github.com/yk-liang/agent-session-manager/releases/download/v0.1.42/app.tar.gz",
+        )
+        .unwrap();
         let http_remote = Url::parse("http://example.com/app.tar.gz").unwrap();
         let http_local = Url::parse("http://127.0.0.1:8787/app.tar.gz").unwrap();
         let https_local = Url::parse("https://localhost:8443/app.tar.gz").unwrap();
@@ -1147,7 +854,6 @@ mod tests {
         assert!(validate_download_url(&http_remote, false).is_err());
         assert!(validate_download_url(&http_local, false).is_err());
 
-        // 回环演练模式下首跳同样严禁指向任何非回环或带凭据地址（即使使用 HTTPS）。
         assert!(validate_download_url(&http_local, true).is_ok());
         assert!(validate_download_url(&https_local, true).is_ok());
         assert!(validate_download_url(&https_url, true).is_err());
@@ -1156,24 +862,28 @@ mod tests {
     }
 
     #[test]
-    fn same_release_artifact_requires_matching_version_signature_and_url() {
-        let url_a = Url::parse("https://github.com/yk-liang/agent-session-manager/releases/download/v0.1.42/app.tar.gz").unwrap();
-        let url_b = Url::parse("https://github.com/yk-liang/agent-session-manager/releases/download/v0.1.42/app-v2.tar.gz").unwrap();
-
-        assert!(same_release_artifact("0.1.42", "sigA", &url_a, "0.1.42", "sigA", &url_a));
-        assert!(!same_release_artifact("0.1.42", "sigA", &url_a, "0.1.42", "sigB", &url_a));
-        assert!(!same_release_artifact("0.1.42", "sigA", &url_a, "0.1.42", "sigA", &url_b));
-        assert!(!same_release_artifact("0.1.42", "sigA", &url_a, "0.1.43", "sigA", &url_a));
-    }
-
-    #[test]
     fn version_comparator_accepts_only_strictly_newer_stable_versions() {
         let current = Version::parse("0.1.41").unwrap();
-        assert!(is_stable_newer_version(&current, &Version::parse("0.1.42").unwrap()));
-        assert!(!is_stable_newer_version(&current, &Version::parse("0.1.41").unwrap()));
-        assert!(!is_stable_newer_version(&current, &Version::parse("0.1.40").unwrap()));
-        assert!(!is_stable_newer_version(&current, &Version::parse("0.1.42-beta.1").unwrap()));
-        assert!(!is_stable_newer_version(&current, &Version::parse("0.2.0-rc.1").unwrap()));
+        assert!(is_stable_newer_version(
+            &current,
+            &Version::parse("0.1.42").unwrap()
+        ));
+        assert!(!is_stable_newer_version(
+            &current,
+            &Version::parse("0.1.41").unwrap()
+        ));
+        assert!(!is_stable_newer_version(
+            &current,
+            &Version::parse("0.1.40").unwrap()
+        ));
+        assert!(!is_stable_newer_version(
+            &current,
+            &Version::parse("0.1.42-beta.1").unwrap()
+        ));
+        assert!(!is_stable_newer_version(
+            &current,
+            &Version::parse("0.2.0-rc.1").unwrap()
+        ));
     }
 
     #[test]
@@ -1189,118 +899,5 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst));
         lease.release_for_exit();
         assert!(!flag.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn serializes_every_snapshot_variant_with_camel_case_fields() {
-        let info = sample_info("0.1.42");
-        let downloading = serde_json::to_value(UpdateStatus {
-            seq: 7,
-            current_version: "0.1.41".into(),
-            snapshot: UpdateSnapshot::Downloading {
-                info: info.clone(),
-                downloaded_bytes: 450,
-                total_bytes: Some(1000),
-            },
-        })
-        .unwrap();
-        assert_eq!(downloading["seq"], 7);
-        assert_eq!(downloading["currentVersion"], "0.1.41");
-        assert_eq!(downloading["phase"], "downloading");
-        assert_eq!(downloading["downloadedBytes"], 450);
-        assert_eq!(downloading["totalBytes"], 1000);
-        assert!(downloading.get("downloaded_bytes").is_none());
-        assert!(downloading.get("total_bytes").is_none());
-
-        let error = serde_json::to_value(UpdateStatus {
-            seq: 8,
-            current_version: "0.1.41".into(),
-            snapshot: UpdateSnapshot::Error {
-                manual: true,
-                stage: "check".into(),
-                message: "boom".into(),
-                info: None,
-                release_url: RELEASES_LATEST_URL.into(),
-                ready_info: Some(info.clone()),
-            },
-        })
-        .unwrap();
-        assert_eq!(error["seq"], 8);
-        assert_eq!(error["phase"], "error");
-        assert_eq!(error["releaseUrl"], RELEASES_LATEST_URL);
-        assert_eq!(error["readyInfo"]["version"], "0.1.42");
-        assert!(error.get("release_url").is_none());
-        assert!(error.get("ready_info").is_none());
-
-        let pending = serde_json::to_value(UpdateStatus {
-            seq: 9,
-            current_version: "0.1.41".into(),
-            snapshot: UpdateSnapshot::InstalledPendingRestart {
-                info,
-                message: "reopen manually".into(),
-            },
-        })
-        .unwrap();
-        assert_eq!(pending["seq"], 9);
-        assert_eq!(pending["phase"], "installedPendingRestart");
-        assert_eq!(pending["message"], "reopen manually");
-    }
-
-    #[test]
-    fn enforces_legal_starting_states_for_download_and_install() {
-        let info = sample_info("0.1.42");
-        let eligibility = UpdateEligibility {
-            can_in_app_update: true,
-            reason: "writable".into(),
-            app_path: Some("/Applications/Agent Session Manager.app".into()),
-            message: None,
-        };
-        assert!(!can_start_download_from(&UpdateSnapshot::Idle));
-        assert!(!can_start_download_from(&UpdateSnapshot::Checking { manual: true }));
-        assert!(!can_start_download_from(&UpdateSnapshot::UpToDate { manual: true }));
-        assert!(!can_start_download_from(&UpdateSnapshot::InstalledPendingRestart {
-            info: info.clone(),
-            message: "reopen".into(),
-        }));
-        assert!(can_start_download_from(&UpdateSnapshot::Available {
-            info: info.clone(),
-            eligibility,
-        }));
-        assert!(can_start_download_from(&UpdateSnapshot::Error {
-            manual: true,
-            stage: "download".into(),
-            message: "err".into(),
-            info: Some(info.clone()),
-            release_url: RELEASES_LATEST_URL.into(),
-            ready_info: None,
-        }));
-        assert!(!can_start_download_from(&UpdateSnapshot::Error {
-            manual: true,
-            stage: "check".into(),
-            message: "err".into(),
-            info: None,
-            release_url: RELEASES_LATEST_URL.into(),
-            ready_info: None,
-        }));
-
-        assert!(!can_install_from(&UpdateSnapshot::Idle));
-        assert!(!can_install_from(&UpdateSnapshot::Checking { manual: true }));
-        assert!(can_install_from(&UpdateSnapshot::ReadyToInstall { info: info.clone() }));
-        assert!(can_install_from(&UpdateSnapshot::Error {
-            manual: true,
-            stage: "check".into(),
-            message: "offline".into(),
-            info: None,
-            release_url: RELEASES_LATEST_URL.into(),
-            ready_info: Some(info),
-        }));
-        assert!(!can_install_from(&UpdateSnapshot::Error {
-            manual: true,
-            stage: "check".into(),
-            message: "offline".into(),
-            info: None,
-            release_url: RELEASES_LATEST_URL.into(),
-            ready_info: None,
-        }));
     }
 }

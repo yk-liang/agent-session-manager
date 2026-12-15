@@ -130,7 +130,7 @@ fn install_app_menu(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Er
     )?;
     app_menu.insert(&quit, position)?;
     let settings = MenuItem::with_id(app, "asm-settings", "设置…", true, Some("CmdOrCtrl+Comma"))?;
-    let check_updates = MenuItem::with_id(app, "asm-check-updates", "检查更新…", true, None::<&str>)?;
+    let check_updates = MenuItem::with_id(app, "asm-check-updates", "检查更新", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     app_menu.insert(&check_updates, 1)?;
     app_menu.insert(&settings, 1)?;
@@ -549,8 +549,6 @@ pub fn run() {
             }
             if event.id().as_ref() == "asm-check-updates" {
                 if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
                     let _ = window.emit("app-update-check-requested", ());
                 }
             }
@@ -585,6 +583,7 @@ pub fn run() {
             updater::check_for_update,
             updater::download_update,
             updater::cancel_update_download,
+            updater::discard_ready_update,
             updater::install_and_restart_update,
             updater::relaunch_installed_update,
             refine_catalog,

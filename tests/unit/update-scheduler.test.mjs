@@ -1,14 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  compareVersions,
   FOCUS_COOLDOWN_MS,
   INITIAL_CHECK_DELAY_MS,
-  isVersionSkipped,
   PERIODIC_CHECK_INTERVAL_MS,
-  sidebarUpdateIndicator,
   UpdateCheckScheduler,
 } from "../../src/updateScheduler.ts";
+import {
+  compareVersions,
+  isVersionSkipped,
+  menuCheckToast,
+  readyDivergence,
+  sidebarUpdateIndicator,
+} from "../../src/updateModel.ts";
 
 function fakeClock() {
   let now = 0;
@@ -44,25 +48,50 @@ function fakeClock() {
   };
 }
 
+function makeInfo(version, artifactId = `${version}#a`) {
+  return {
+    artifactId,
+    currentVersion: "0.1.41",
+    version,
+    pubDate: null,
+    notes: "",
+    releaseUrl: `https://github.com/yk-liang/agent-session-manager/releases/tag/v${version}`,
+  };
+}
+
+function makeState(overrides = {}) {
+  return {
+    seq: 1,
+    currentVersion: "0.1.41",
+    check: {
+      id: 1,
+      inFlight: false,
+      source: "menu",
+      checkedAt: 1000,
+      outcome: { kind: "idle" },
+    },
+    candidate: null,
+    task: { kind: "idle" },
+    ...overrides,
+  };
+}
+
 test("scheduler runs initial check after 5s, periodic check every 6h, and throttles focus checks to 1h", async () => {
   const time = fakeClock();
   let checks = 0;
   const scheduler = new UpdateCheckScheduler(async () => { checks++; }, time.clock);
   scheduler.setEnabled(true);
 
-  // Focus before initial check must not jump ahead of the 5s startup delay.
   scheduler.notifyFocus();
   await time.tick(INITIAL_CHECK_DELAY_MS - 1);
   assert.equal(checks, 0);
   await time.tick(1);
   assert.equal(checks, 1);
 
-  // Focus within 1h cooldown is ignored.
   await time.tick(FOCUS_COOLDOWN_MS - 1);
   scheduler.notifyFocus();
   assert.equal(checks, 1);
 
-  // Focus after 1h cooldown triggers one check and resets periodic cadence.
   await time.tick(1);
   scheduler.notifyFocus();
   await Promise.resolve();
@@ -131,72 +160,84 @@ test("semver comparison and skipped version logic re-enable prompts on strictly 
   assert.equal(isVersionSkipped("0.1.43", "0.1.42"), false);
 });
 
-test("sidebar update indicator reflects available, skipped, downloading, and ready states", () => {
-  const info = {
-    currentVersion: "0.1.41",
-    version: "0.1.42",
-    pubDate: null,
-    notes: "",
-    releaseUrl: "https://github.com/yk-liang/agent-session-manager/releases/tag/v0.1.42",
-  };
+test("orthogonal state drives sidebar indicators, ready divergence, and menu toasts without checking noise", () => {
+  const infoA = makeInfo("0.1.42", "0.1.42#a");
+  const infoRepack = makeInfo("0.1.42", "0.1.42#b");
+  const infoB = makeInfo("0.1.43", "0.1.43#a");
   const eligibility = { canInAppUpdate: true, reason: "writable", appPath: "/Applications/Agent Session Manager.app", message: null };
-  assert.equal(sidebarUpdateIndicator({ currentVersion: "0.1.41", phase: "idle" }, null), null);
-  assert.equal(sidebarUpdateIndicator({ currentVersion: "0.1.41", phase: "available", info, eligibility }, "0.1.42"), null);
-  assert.equal(sidebarUpdateIndicator({ currentVersion: "0.1.41", phase: "available", info, eligibility }, "0.1.41")?.label, "发现新版本 v0.1.42");
+  const candA = { info: infoA, eligibility };
+  const candRepack = { info: infoRepack, eligibility };
+  const candB = { info: infoB, eligibility };
+
+  assert.equal(sidebarUpdateIndicator(makeState({
+    check: { id: 0, inFlight: true, source: "menu", checkedAt: null, outcome: { kind: "idle" } },
+  }), null), null);
+  assert.equal(sidebarUpdateIndicator(makeState({
+    check: { id: 1, inFlight: false, source: "menu", checkedAt: 1000, outcome: { kind: "error", message: "offline", releaseUrl: infoA.releaseUrl } },
+  }), null), null);
+
+  const availableState = makeState({
+    check: { id: 1, inFlight: false, source: "menu", checkedAt: 1000, outcome: { kind: "available" } },
+    candidate: candA,
+  });
+  assert.equal(sidebarUpdateIndicator(availableState, "0.1.42"), null);
+  assert.match(menuCheckToast(availableState, "0.1.42")?.msg ?? "", /已跳过提醒/);
+  assert.equal(sidebarUpdateIndicator(availableState, "0.1.41")?.label, "发现新版本 v0.1.42");
+
   assert.equal(
-    sidebarUpdateIndicator({ currentVersion: "0.1.41", phase: "downloading", info, downloadedBytes: 50, totalBytes: 200 }, "0.1.42")?.label,
+    sidebarUpdateIndicator(makeState({
+      candidate: candA,
+      task: { kind: "downloading", taskId: 1, info: infoA, downloadedBytes: 50, totalBytes: 200 },
+    }), "0.1.42")?.label,
     "正在下载更新 25%",
   );
   assert.equal(
-    sidebarUpdateIndicator({ currentVersion: "0.1.41", phase: "readyToInstall", info }, "0.1.42")?.kind,
-    "ready",
-  );
-  assert.equal(
-    sidebarUpdateIndicator({
-      currentVersion: "0.1.41",
-      phase: "error",
-      manual: true,
-      stage: "download",
-      message: "network error",
-      info,
-      releaseUrl: info.releaseUrl,
-      readyInfo: null,
-    }, null)?.kind,
+    sidebarUpdateIndicator(makeState({
+      candidate: candA,
+      task: { kind: "error", stage: "download", info: infoA, message: "network error" },
+    }), "0.1.42")?.kind,
     "error",
   );
+
+  const offlineReady = makeState({
+    check: { id: 2, inFlight: false, source: "menu", checkedAt: 2000, outcome: { kind: "error", message: "offline", releaseUrl: infoA.releaseUrl } },
+    candidate: candA,
+    task: { kind: "ready", info: infoA },
+  });
+  assert.equal(readyDivergence(offlineReady), "matched");
+  assert.equal(sidebarUpdateIndicator(offlineReady, null)?.label, "安装并重启");
+  assert.equal(menuCheckToast(offlineReady, null)?.error, true);
+  assert.match(menuCheckToast(offlineReady, null)?.msg ?? "", /直接安装/);
+
+  const repackState = makeState({
+    check: { id: 3, inFlight: false, source: "menu", checkedAt: 3000, outcome: { kind: "available" } },
+    candidate: candRepack,
+    task: { kind: "ready", info: infoA },
+  });
+  assert.equal(readyDivergence(repackState), "repackaged");
+  assert.equal(sidebarUpdateIndicator(repackState, null)?.label, "查看更新选项");
+
+  const differentVersionState = makeState({
+    check: { id: 4, inFlight: false, source: "menu", checkedAt: 4000, outcome: { kind: "available" } },
+    candidate: candB,
+    task: { kind: "ready", info: infoA },
+  });
+  assert.equal(readyDivergence(differentVersionState), "differentVersion");
+  assert.equal(sidebarUpdateIndicator(differentVersionState, null)?.label, "查看更新选项");
+
+  const noMatchState = makeState({
+    check: { id: 5, inFlight: false, source: "menu", checkedAt: 5000, outcome: { kind: "upToDate" } },
+    candidate: null,
+    task: { kind: "ready", info: infoA },
+  });
+  assert.equal(readyDivergence(noMatchState), "noMatch");
+  assert.equal(sidebarUpdateIndicator(noMatchState, null)?.label, "查看更新选项");
+  assert.match(menuCheckToast(noMatchState, null)?.msg ?? "", /没有可用的新版本/);
+
   assert.equal(
-    sidebarUpdateIndicator({
-      currentVersion: "0.1.41",
-      phase: "error",
-      manual: true,
-      stage: "check",
-      message: "offline",
-      info: null,
-      releaseUrl: info.releaseUrl,
-      readyInfo: null,
-    }, null),
-    null,
-  );
-  assert.equal(
-    sidebarUpdateIndicator({
-      currentVersion: "0.1.41",
-      phase: "error",
-      manual: true,
-      stage: "check",
-      message: "offline",
-      info: null,
-      releaseUrl: info.releaseUrl,
-      readyInfo: info,
-    }, null)?.kind,
-    "ready",
-  );
-  assert.equal(
-    sidebarUpdateIndicator({
-      currentVersion: "0.1.41",
-      phase: "installedPendingRestart",
-      info,
-      message: "please reopen",
-    }, null)?.label,
-    "重新打开以启用 v0.1.42",
+    sidebarUpdateIndicator(makeState({
+      task: { kind: "installedPendingRestart", info: infoA, message: "please reopen" },
+    }), null)?.label,
+    "重新打开 v0.1.42",
   );
 });

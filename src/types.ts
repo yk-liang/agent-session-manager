@@ -425,6 +425,7 @@ export interface UpdateEligibility {
 }
 
 export interface UpdateInfo {
+  artifactId: string;
   currentVersion: string;
   version: string;
   pubDate: string | null;
@@ -432,25 +433,42 @@ export interface UpdateInfo {
   releaseUrl: string;
 }
 
-export type UpdateInstallStage = "verifying" | "replacing" | "restarting";
-export type UpdateErrorStage = "check" | "download" | "verify" | "install";
+export interface UpdateCandidate {
+  info: UpdateInfo;
+  eligibility: UpdateEligibility;
+}
 
-export type UpdateStatus = { currentVersion: string; seq?: number } & (
-  | { phase: "idle" }
-  | { phase: "checking"; manual: boolean }
-  | { phase: "upToDate"; manual: boolean }
-  | { phase: "available"; info: UpdateInfo; eligibility: UpdateEligibility }
-  | { phase: "downloading"; info: UpdateInfo; downloadedBytes: number; totalBytes: number | null }
-  | { phase: "readyToInstall"; info: UpdateInfo }
-  | { phase: "installing"; info: UpdateInfo; stage: UpdateInstallStage }
-  | { phase: "installedPendingRestart"; info: UpdateInfo; message: string }
-  | {
-    phase: "error";
-    manual: boolean;
-    stage: UpdateErrorStage;
-    message: string;
-    info: UpdateInfo | null;
-    releaseUrl: string;
-    readyInfo: UpdateInfo | null;
-  }
-);
+export type UpdateCheckSource = "auto" | "settings" | "menu";
+
+export type UpdateCheckOutcome =
+  | { kind: "idle" }
+  | { kind: "upToDate" }
+  | { kind: "available" }
+  | { kind: "error"; message: string; releaseUrl: string };
+
+export interface UpdateCheckState {
+  id: number;
+  inFlight: boolean;
+  source: UpdateCheckSource | null;
+  checkedAt: number | null;
+  outcome: UpdateCheckOutcome;
+}
+
+export type UpdateInstallStage = "verifying" | "replacing" | "restarting";
+export type UpdateTaskErrorStage = "download" | "verify" | "install";
+
+export type UpdateTask =
+  | { kind: "idle" }
+  | { kind: "downloading"; taskId: number; info: UpdateInfo; downloadedBytes: number; totalBytes: number | null }
+  | { kind: "ready"; info: UpdateInfo }
+  | { kind: "installing"; info: UpdateInfo; stage: UpdateInstallStage }
+  | { kind: "installedPendingRestart"; info: UpdateInfo; message: string }
+  | { kind: "error"; stage: UpdateTaskErrorStage; info: UpdateInfo; message: string };
+
+export interface UpdateState {
+  seq: number;
+  currentVersion: string;
+  check: UpdateCheckState;
+  candidate: UpdateCandidate | null;
+  task: UpdateTask;
+}

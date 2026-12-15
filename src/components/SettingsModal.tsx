@@ -2,10 +2,12 @@ import { useEffect, useId, useMemo, useState } from "react";
 import * as api from "../api";
 import { terminalNames, terminalPreferences, type TerminalOptions } from "../terminal";
 import { useUiPreference } from "../useUiPreference";
-import { Checkbox, CheckboxField } from "./Checkbox";
+import { Checkbox } from "./Checkbox";
 import Dropdown from "./Dropdown";
 import Modal from "./Modal";
 import Notice from "./Notice";
+import SettingsUpdatesSection from "./SettingsUpdatesSection";
+import type { AppUpdater } from "../useAppUpdater";
 
 export interface RemoteHostSettings {
   sshHosts: string[] | null;
@@ -18,19 +20,15 @@ export interface RemoteHostSettings {
 export default function SettingsModal({
   onClose,
   remoteHosts,
-  currentVersion,
-  onCheckUpdates,
+  updater,
 }: {
   onClose: () => void;
   remoteHosts: RemoteHostSettings;
-  currentVersion: string;
-  onCheckUpdates: () => void;
+  updater: AppUpdater;
 }) {
   const { sshHosts, sshHostsError, enabledHosts, refresh, setEnabled } = remoteHosts;
   const remoteHeadingId = useId();
-  const updatesHeadingId = useId();
   const [preference, setPreference] = useUiPreference("terminal");
-  const [updates, setUpdates] = useUiPreference("updates");
   const [options, setOptions] = useState<TerminalOptions>();
   const [queryFailed, setQueryFailed] = useState(false);
 
@@ -98,29 +96,7 @@ export default function SettingsModal({
         <p className="settings-footnote">要添加其他主机，请先在 <code>~/.ssh/config</code> 中为它写一个 Host 别名。</p>
       </section>
 
-      <section className="settings-section settings-updates" aria-labelledby={updatesHeadingId}>
-        <h3 className="settings-section-title" id={updatesHeadingId}>应用更新</h3>
-        <div className="settings-field">
-          <CheckboxField
-            label="自动检查更新"
-            checked={updates.autoCheck}
-            onChange={autoCheck => setUpdates(current => ({ ...current, autoCheck }))}
-          />
-          <div className="settings-update-actions">
-            {currentVersion && <span className="settings-version">v{currentVersion}</span>}
-            <button
-              type="button"
-              className="btn-sm"
-              onClick={() => {
-                onClose();
-                onCheckUpdates();
-              }}
-            >
-              立即检查更新
-            </button>
-          </div>
-        </div>
-      </section>
+      <SettingsUpdatesSection updater={updater} />
     </Modal>
   );
 }

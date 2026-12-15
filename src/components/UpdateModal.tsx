@@ -1,283 +1,460 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpCircle, ExternalLink } from "lucide-react";
-import type { UpdateStatus } from "../types";
+import type { UpdateCandidate, UpdateInfo } from "../types";
+import {
+  compareVersions,
+  formatPubDate,
+  installStageText,
+  isVersionSkipped,
+  readyDivergence,
+  RELEASES_LATEST_URL,
+  SIGNING_HINT,
+} from "../updateModel";
+import type { AppUpdater } from "../useAppUpdater";
 import MessageText from "./MessageText";
 import Modal from "./Modal";
 import Notice from "./Notice";
 import UiIcon from "./UiIcon";
+import UpdateProgress from "./UpdateProgress";
 
-interface Props {
-  status: UpdateStatus;
-  onClose: () => void;
-  onCheckNow: () => void;
-  onStartUpdate: () => void;
-  onInstallReady: () => void;
-  onRelaunchInstalled: () => void;
-  onQuitInstalled: () => void;
-  onCancelDownload: () => void;
-  onSkipVersion: (version: string) => void;
-  onRetry: () => void;
-  onOpenError?: (message: string) => void;
+function ReadyReplaceActions({
+  readyInfo,
+  target,
+  disabled,
+  onInstallReady,
+  onDownload,
+  onOpenExternal,
+}: {
+  readyInfo: UpdateInfo;
+  target: UpdateCandidate;
+  disabled: boolean;
+  onInstallReady: (artifactId: string) => void;
+  onDownload: (artifactId: string, replaceReadyArtifactId: string) => void;
+  onOpenExternal: (url: string) => void;
+}) {
+  const sameVersion = compareVersions(readyInfo.version, target.info.version) === 0;
+  return (
+    <>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => onInstallReady(readyInfo.artifactId)}
+      >
+        安装已下载的 v{readyInfo.version}
+      </button>
+      {target.eligibility.canInAppUpdate ? (
+        <button
+          type="button"
+          className="primary"
+          disabled={disabled}
+          onClick={() => onDownload(target.info.artifactId, readyInfo.artifactId)}
+        >
+          {sameVersion ? "放弃旧包并下载新包" : `放弃旧包并下载 v${target.info.version}`}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="primary button-with-icon"
+          onClick={() => onOpenExternal(target.info.releaseUrl)}
+        >
+          <UiIcon icon={ExternalLink} size={14} />前往 GitHub 下载
+        </button>
+      )}
+    </>
+  );
 }
 
-const RELEASES_LATEST_URL = "https://github.com/yk-liang/agent-session-manager/releases/latest";
+function UpdateDetailsModal({
+  candidate,
+  updater,
+  onOpenExternal,
+}: {
+  candidate: UpdateCandidate;
+  updater: AppUpdater;
+  onOpenExternal: (url: string) => void;
+}) {
+  const { status, skippedVersion } = updater;
+  const { info, eligibility } = candidate;
+  const pubDate = formatPubDate(info.pubDate);
+  const liveCandidate = status.candidate;
+  const liveMatchesViewed = liveCandidate !== null
+    && liveCandidate.info.artifactId === info.artifactId;
+  const readyInfo = status.task.kind === "ready" ? status.task.info : null;
+  const matchedReady = readyInfo && readyInfo.artifactId === info.artifactId ? readyInfo : null;
+  const otherReady = readyInfo && readyInfo.artifactId !== info.artifactId ? readyInfo : null;
+  const downloadingViewed = status.task.kind === "downloading"
+    && status.task.info.artifactId === info.artifactId;
+  const downloadingOther = status.task.kind === "downloading"
+    && status.task.info.artifactId !== info.artifactId;
+  const skipped = isVersionSkipped(info.version, skippedVersion);
+  const checkBusy = status.check.inFlight;
 
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
-  if (bytes < 1024) return `${bytes} B`;
-  const kib = bytes / 1024;
-  if (kib < 1024) return `${kib.toFixed(1)} KB`;
-  const mib = kib / 1024;
-  return `${mib.toFixed(1)} MB`;
+  return (
+    <Modal
+      title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />版本说明</span>}
+      className="update-modal"
+      onClose={updater.closeModal}
+    >
+      <div className="update-meta">
+        <span className="update-version-badge">v{info.currentVersion} → v{info.version}</span>
+        {pubDate && <span className="update-date">发布于 {pubDate}</span>}
+        {skipped && <span className="status-tag">已跳过提醒</span>}
+        <button
+          type="button"
+          className="button-with-icon btn-ghost btn-sm update-release-link"
+          onClick={() => onOpenExternal(info.releaseUrl)}
+        >
+          <UiIcon icon={ExternalLink} size={12} />在 GitHub 查看
+        </button>
+      </div>
+
+      {!liveMatchesViewed && (
+        <Notice
+          tone="info"
+          className="update-notice"
+          action={liveCandidate
+            ? { label: `查看 v${liveCandidate.info.version}`, onClick: () => updater.openDetails(liveCandidate) }
+            : undefined}
+        >
+          {liveCandidate
+            ? compareVersions(liveCandidate.info.version, info.version) === 0
+              ? `v${liveCandidate.info.version} 安装包已更新，当前显示的是先前版本说明。`
+              : `最新信息已变为 v${liveCandidate.info.version}，当前仍保留你正在阅读的 v${info.version}。`
+            : `最新检查未找到可升级的版本，当前仅保留 v${info.version} 说明供阅读。`}
+        </Notice>
+      )}
+
+      {otherReady && (
+        <Notice tone="warning" className="update-notice">
+          本地已下载 v{otherReady.version}。继续下载会放弃旧包，也可直接安装已下载的版本。
+        </Notice>
+      )}
+
+      <div className="update-notes" aria-label="更新说明">
+        <MessageText
+          text={info.notes.trim() || "本次发布未附带详细说明，可前往 GitHub 发布页查看变更记录。"}
+          query=""
+          markdown
+        />
+      </div>
+
+      {!eligibility.canInAppUpdate && eligibility.message && (
+        <Notice tone="warning" className="update-notice">{eligibility.message}</Notice>
+      )}
+
+      {eligibility.canInAppUpdate && (
+        <div className="update-footnote">
+          {eligibility.reason === "needsElevation" && eligibility.message ? `${eligibility.message} ` : ""}
+          {SIGNING_HINT}
+        </div>
+      )}
+
+      <div className="modal-actions update-actions">
+        {!readyInfo && !skipped && (
+          <button
+            type="button"
+            className="btn-ghost update-skip-btn"
+            disabled={!liveMatchesViewed}
+            onClick={() => updater.skipVersion(info.version)}
+          >
+            跳过此版本
+          </button>
+        )}
+        <button type="button" onClick={updater.closeModal}>稍后</button>
+        {matchedReady ? (
+          <button
+            type="button"
+            className="primary"
+            disabled={checkBusy}
+            onClick={() => updater.installReady(matchedReady.artifactId)}
+          >
+            安装并重启
+          </button>
+        ) : otherReady ? (
+          <ReadyReplaceActions
+            readyInfo={otherReady}
+            target={candidate}
+            disabled={!liveMatchesViewed || checkBusy}
+            onInstallReady={updater.installReady}
+            onDownload={updater.startDownload}
+            onOpenExternal={onOpenExternal}
+          />
+        ) : downloadingViewed ? (
+          <button type="button" className="primary" disabled>正在后台下载…</button>
+        ) : eligibility.canInAppUpdate ? (
+          <button
+            type="button"
+            className="primary"
+            disabled={!liveMatchesViewed || downloadingOther}
+            onClick={() => updater.startDownload(info.artifactId)}
+          >
+            下载更新
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="primary button-with-icon"
+            onClick={() => onOpenExternal(info.releaseUrl)}
+          >
+            <UiIcon icon={ExternalLink} size={14} />前往 GitHub 下载
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
 }
 
-function formatPubDate(raw: string | null): string | null {
-  if (!raw) return null;
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(parsed);
-}
+function ReadyChoiceModal({
+  readyInfo,
+  updater,
+  onOpenExternal,
+}: {
+  readyInfo: UpdateInfo;
+  updater: AppUpdater;
+  onOpenExternal: (url: string) => void;
+}) {
+  const { status } = updater;
+  const { candidate, check } = status;
+  const divergence = readyDivergence(status);
+  const checkBusy = check.inFlight;
 
-function installStageText(stage: "verifying" | "replacing" | "restarting"): string {
-  switch (stage) {
-    case "verifying":
-      return "正在校验应用签名与完整性…";
-    case "replacing":
-      return "正在替换本地应用，请勿关闭窗口…";
-    case "restarting":
-      return "更新完成，正在重启应用…";
+  if (divergence === "matched") {
+    return (
+      <Modal
+        title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />更新已就绪</span>}
+        className="update-modal"
+        onClose={updater.closeModal}
+      >
+        <p className="modal-body">
+          v<strong>{readyInfo.version}</strong> 已下载并完成校验，安装并重启后生效。
+        </p>
+        <div className="update-footnote">{SIGNING_HINT}</div>
+        <div className="modal-actions">
+          <button type="button" onClick={updater.closeModal}>稍后</button>
+          <button
+            type="button"
+            className="primary"
+            disabled={checkBusy}
+            onClick={() => updater.installReady(readyInfo.artifactId)}
+          >
+            安装并重启
+          </button>
+        </div>
+      </Modal>
+    );
   }
+
+  const summary = divergence === "noMatch"
+    ? `最新检查没有发现可用的新版本，本地已下载的 v${readyInfo.version} 仍可安装或放弃。`
+    : divergence === "repackaged"
+      ? `v${readyInfo.version} 的安装包已变化，与本地已下载的旧包不同。`
+      : candidate
+        ? `本地已下载 v${readyInfo.version}，当前提供的版本为 v${candidate.info.version}。`
+        : "";
+
+  return (
+    <Modal
+      title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />选择更新方式</span>}
+      className="update-modal"
+      onClose={updater.closeModal}
+    >
+      <Notice tone="warning" className="update-notice">{summary}</Notice>
+      <div className="modal-actions update-actions">
+        {candidate ? (
+          <button
+            type="button"
+            className="btn-ghost update-skip-btn"
+            onClick={() => updater.openDetails(candidate)}
+          >
+            查看 v{candidate.info.version} 说明
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="button-with-icon btn-ghost update-skip-btn"
+            onClick={() => onOpenExternal(RELEASES_LATEST_URL)}
+          >
+            <UiIcon icon={ExternalLink} size={14} />前往 GitHub 查看
+          </button>
+        )}
+        <button type="button" onClick={updater.closeModal}>稍后</button>
+        {divergence === "noMatch" ? (
+          <>
+            <button
+              type="button"
+              className="danger"
+              disabled={checkBusy}
+              onClick={() => updater.discardReady(readyInfo.artifactId)}
+            >
+              放弃已下载的安装包
+            </button>
+            <button
+              type="button"
+              disabled={checkBusy}
+              onClick={() => updater.installReady(readyInfo.artifactId)}
+            >
+              安装已下载的 v{readyInfo.version}
+            </button>
+          </>
+        ) : candidate ? (
+          <ReadyReplaceActions
+            readyInfo={readyInfo}
+            target={candidate}
+            disabled={checkBusy}
+            onInstallReady={updater.installReady}
+            onDownload={updater.startDownload}
+            onOpenExternal={onOpenExternal}
+          />
+        ) : null}
+      </div>
+    </Modal>
+  );
+}
+
+function TaskErrorModal({
+  info,
+  message,
+  updater,
+  onOpenExternal,
+}: {
+  info: UpdateInfo;
+  message: string;
+  updater: AppUpdater;
+  onOpenExternal: (url: string) => void;
+}) {
+  const { candidate } = updater.status;
+  const retryCandidate = candidate
+    && candidate.info.artifactId === info.artifactId
+    && candidate.eligibility.canInAppUpdate
+    ? candidate
+    : null;
+  const otherCandidate = candidate
+    && candidate.info.artifactId !== info.artifactId
+    ? candidate
+    : null;
+
+  return (
+    <Modal title="更新失败" className="update-modal" onClose={updater.closeModal}>
+      <Notice tone="error" className="update-notice">{message}</Notice>
+      <div className="modal-actions update-actions">
+        <button
+          type="button"
+          className="button-with-icon btn-ghost update-skip-btn"
+          onClick={() => onOpenExternal(info.releaseUrl)}
+        >
+          <UiIcon icon={ExternalLink} size={14} />前往 GitHub 下载
+        </button>
+        <button type="button" onClick={updater.closeModal}>稍后</button>
+        {retryCandidate ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => updater.startDownload(retryCandidate.info.artifactId)}
+          >
+            重试
+          </button>
+        ) : otherCandidate ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => updater.openDetails(otherCandidate)}
+          >
+            查看 v{otherCandidate.info.version}
+          </button>
+        ) : (
+          <button type="button" className="primary" onClick={updater.checkFromSettings}>重新检查</button>
+        )}
+      </div>
+    </Modal>
+  );
 }
 
 export default function UpdateModal({
-  status,
-  onClose,
-  onCheckNow,
-  onStartUpdate,
-  onInstallReady,
-  onRelaunchInstalled,
-  onQuitInstalled,
-  onCancelDownload,
-  onSkipVersion,
-  onRetry,
+  updater,
   onOpenError,
-}: Props) {
+}: {
+  updater: AppUpdater;
+  onOpenError?: (message: string) => void;
+}) {
+  const { status, modal } = updater;
+  if (!modal) return null;
+
   const openExternal = (url: string) => {
     void openUrl(url).catch(() => onOpenError?.("无法在浏览器中打开 GitHub 页面"));
   };
 
-  if (status.phase === "idle") {
+  if (status.task.kind === "installing") {
     return (
-      <Modal title="检查更新" className="update-modal" onClose={onClose}>
-        <p className="modal-body" role="status">
-          当前版本{status.currentVersion ? ` v${status.currentVersion}` : ""}，尚未发现新的正式版。
-        </p>
-        <div className="modal-actions">
-          <button type="button" onClick={onClose}>关闭</button>
-          <button type="button" className="primary" onClick={onCheckNow}>立即检查更新</button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (status.phase === "checking") {
-    return (
-      <Modal title="检查更新" className="update-modal" onClose={onClose}>
-        <p className="modal-body" role="status">正在连接 GitHub 检查最新正式版…</p>
-        <div className="modal-actions">
-          <button type="button" onClick={onClose}>关闭</button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (status.phase === "upToDate") {
-    return (
-      <Modal title="检查更新" className="update-modal" onClose={onClose}>
-        <p className="modal-body" role="status">
-          当前已是最新版本{status.currentVersion ? `（v${status.currentVersion}）` : ""}。
-        </p>
-        <div className="modal-actions">
-          <button type="button" className="button-with-icon btn-ghost" onClick={() => openExternal(RELEASES_LATEST_URL)}>
-            <UiIcon icon={ExternalLink} size={14} />查看 GitHub 发布页
-          </button>
-          <button type="button" className="primary" onClick={onClose}>好</button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (status.phase === "available") {
-    const { info, eligibility } = status;
-    const pubDate = formatPubDate(info.pubDate);
-    return (
-      <Modal
-        title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />发现新版本</span>}
-        className="update-modal"
-        onClose={onClose}
-      >
-        <div className="update-meta">
-          <span className="update-version-badge">v{info.currentVersion} → v{info.version}</span>
-          {pubDate && <span className="update-date">发布于 {pubDate}</span>}
-          <button
-            type="button"
-            className="button-with-icon btn-ghost btn-sm update-release-link"
-            onClick={() => openExternal(info.releaseUrl)}
-          >
-            <UiIcon icon={ExternalLink} size={12} />在 GitHub 查看
-          </button>
-        </div>
-
-        <div className="update-notes" aria-label="更新说明">
-          <MessageText text={info.notes.trim() || "本次发布未附带详细说明，可前往 GitHub 发布页查看变更记录。"} query="" markdown />
-        </div>
-
-        {!eligibility.canInAppUpdate && eligibility.message && (
-          <Notice tone="warning" className="update-notice">{eligibility.message}</Notice>
-        )}
-
-        {eligibility.canInAppUpdate && (
-          <div className="update-footnote">
-            {eligibility.reason === "needsElevation" && eligibility.message ? `${eligibility.message} ` : ""}
-            当前版本采用本地签名，更新重启后如系统权限或本机安全软件提示，请按引导重新允许。
-          </div>
-        )}
-
-        <div className="modal-actions update-actions">
-          <button type="button" className="btn-ghost update-skip-btn" onClick={() => onSkipVersion(info.version)}>
-            跳过此版本
-          </button>
-          <button type="button" onClick={onClose}>稍后提醒</button>
-          {eligibility.canInAppUpdate ? (
-            <button type="button" className="primary" onClick={onStartUpdate}>立即更新并重启</button>
-          ) : (
-            <button type="button" className="primary button-with-icon" onClick={() => openExternal(info.releaseUrl)}>
-              <UiIcon icon={ExternalLink} size={14} />前往 GitHub 手动下载
-            </button>
-          )}
-        </div>
-      </Modal>
-    );
-  }
-
-  if (status.phase === "downloading") {
-    const { info, downloadedBytes, totalBytes } = status;
-    const percent = totalBytes && totalBytes > 0
-      ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100))
-      : null;
-    return (
-      <Modal title={`正在下载 v${info.version}`} className="update-modal" onClose={onClose}>
-        <div className="update-progress-wrap" role="status" aria-live="polite">
-          <div className="update-progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100}
-            aria-valuenow={percent ?? undefined}>
-            <div
-              className={`update-progress-fill${percent === null ? " indeterminate" : ""}`}
-              style={percent !== null ? { width: `${percent}%` } : undefined}
-            />
-          </div>
-          <div className="update-progress-meta">
-            <span>
-              {totalBytes && totalBytes > 0
-                ? `${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}`
-                : `已下载 ${formatBytes(downloadedBytes)}`}
-            </span>
-            {percent !== null && <span>{percent}%</span>}
-          </div>
-        </div>
-        <div className="update-footnote">收起弹窗后将在后台继续下载；下载完成后不会自动打断，待你点击重启时再安装。</div>
-        <div className="modal-actions">
-          <button type="button" onClick={onCancelDownload}>取消下载</button>
-          <button type="button" className="primary" onClick={onClose}>后台下载</button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (status.phase === "readyToInstall") {
-    const { info } = status;
-    return (
-      <Modal
-        title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />更新已下载就绪</span>}
-        className="update-modal"
-        onClose={onClose}
-      >
-        <p className="modal-body">
-          新版本 <strong>v{info.version}</strong> 已下载并完成签名校验，重启应用后即可完成替换并生效。
-        </p>
-        <div className="update-footnote">
-          当前版本采用本地签名，更新重启后如系统权限或本机安全软件提示，请按引导重新允许。
-        </div>
-        <div className="modal-actions">
-          <button type="button" onClick={onClose}>稍后</button>
-          <button type="button" className="primary" onClick={onInstallReady}>重启并安装</button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (status.phase === "installing") {
-    return (
-      <Modal title={`正在安装 v${status.info.version}`} className="update-modal" busy>
+      <Modal title={`正在安装 v${status.task.info.version}`} className="update-modal" busy>
         <div className="update-progress-wrap" role="status" aria-live="polite">
           <div className="update-progress-track">
             <div className="update-progress-fill indeterminate" />
           </div>
           <div className="update-progress-meta">
-            <span>{installStageText(status.stage)}</span>
+            <span>{installStageText(status.task.stage)}</span>
           </div>
         </div>
       </Modal>
     );
   }
 
-  if (status.phase === "installedPendingRestart") {
+  if (modal.kind === "details") {
     return (
-      <Modal
-        title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />新版本已安装，待重新打开</span>}
-        className="update-modal"
-        onClose={onClose}
-      >
-        <Notice tone="warning" className="update-notice">{status.message}</Notice>
-        <p className="modal-body">
-          磁盘上的应用已替换为 <strong>v{status.info.version}</strong>，无需重新下载。
-        </p>
+      <UpdateDetailsModal
+        candidate={modal.candidate}
+        updater={updater}
+        onOpenExternal={openExternal}
+      />
+    );
+  }
+
+  const { task } = status;
+  if (task.kind === "downloading") {
+    return (
+      <Modal title={`正在下载 v${task.info.version}`} className="update-modal" onClose={updater.closeModal}>
+        <UpdateProgress downloadedBytes={task.downloadedBytes} totalBytes={task.totalBytes} />
+        <div className="update-footnote">关闭弹窗后会在后台继续下载，完成后由你确认再安装。</div>
         <div className="modal-actions">
-          <button type="button" onClick={onQuitInstalled}>退出应用</button>
-          <button type="button" className="primary" onClick={onRelaunchInstalled}>再次尝试重启</button>
+          <button type="button" onClick={() => updater.cancelDownload(task.taskId)}>取消下载</button>
+          <button type="button" className="primary" onClick={updater.closeModal}>后台继续</button>
         </div>
       </Modal>
     );
   }
 
-  // status.phase === "error"
-  return (
-    <Modal title="更新失败" className="update-modal" onClose={onClose}>
-      <Notice tone="error" className="update-notice">{status.message}</Notice>
-      {status.readyInfo && (
+  if (task.kind === "ready") {
+    return <ReadyChoiceModal readyInfo={task.info} updater={updater} onOpenExternal={openExternal} />;
+  }
+
+  if (task.kind === "installedPendingRestart") {
+    return (
+      <Modal
+        title={<span className="update-modal-title"><UiIcon icon={ArrowUpCircle} size={16} />新版本已安装，待重新打开</span>}
+        className="update-modal"
+        onClose={updater.closeModal}
+      >
+        <Notice tone="warning" className="update-notice">{task.message}</Notice>
         <p className="modal-body">
-          本地仍保留已通过验签的 <strong>v{status.readyInfo.version}</strong> 安装包，可直接离线安装。
+          应用已替换为 <strong>v{task.info.version}</strong>，无需重新下载。
         </p>
-      )}
-      <div className="modal-actions">
-        <button type="button" className="button-with-icon btn-ghost" onClick={() => openExternal(status.releaseUrl)}>
-          <UiIcon icon={ExternalLink} size={14} />前往 GitHub 手动下载
-        </button>
-        <button type="button" onClick={onClose}>关闭</button>
-        {status.readyInfo ? (
-          <>
-            <button type="button" onClick={onRetry}>重试检查</button>
-            <button type="button" className="primary" onClick={onInstallReady}>
-              安装已下载的 v{status.readyInfo.version}
-            </button>
-          </>
-        ) : (
-          <button type="button" className="primary" onClick={onRetry}>重试</button>
-        )}
-      </div>
-    </Modal>
-  );
+        <div className="modal-actions">
+          <button type="button" onClick={updater.quitInstalled}>退出应用</button>
+          <button type="button" className="primary" onClick={updater.relaunchInstalled}>再次尝试重启</button>
+        </div>
+      </Modal>
+    );
+  }
+
+  if (task.kind === "error") {
+    return (
+      <TaskErrorModal
+        info={task.info}
+        message={task.message}
+        updater={updater}
+        onOpenExternal={openExternal}
+      />
+    );
+  }
+
+  return null;
 }
