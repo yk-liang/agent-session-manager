@@ -213,7 +213,11 @@ impl Activity {
             }
         }
         for (pos, session) in polls {
-            events[pos]["message"]["content"][0]["ops"][0]["state"]["poll"] = session.into();
+            // 轮询合组只是展示增强：结构不符合预期时跳过标注，不能让整个会话读取失败。
+            let state = events[pos].pointer_mut("/message/content/0/ops/0/state").and_then(Value::as_object_mut);
+            if let Some(state) = state {
+                state.insert("poll".into(), session.into());
+            }
         }
         for (pos, execution) in commands {
             events[pos]["message"]["content"][0]["execution"] = execution.as_str().into();
