@@ -2,6 +2,7 @@
 use super::storage;
 use crate::agents::scanning::sqlite_snapshot;
 use crate::agents::{escape_path_id, ms_to_iso, SessionMeta};
+use rusqlite::Connection;
 use std::{collections::HashMap, fs, io::ErrorKind, path::{Path, PathBuf}};
 
 pub(super) const DATABASE: &str = "conversation_summaries.db";
@@ -54,50 +55,53 @@ pub(super) fn read(path: &Path) -> Result<Index, String> {
     if path.metadata().is_err_and(|error| error.kind() == ErrorKind::NotFound) {
         return Ok(Index::default());
     }
-    sqlite_snapshot(path, |connection| {
-        let schema = connection.prepare("SELECT * FROM conversation_summaries LIMIT 0")?;
-        let columns = schema.column_names();
-        let parent = if columns.contains(&"parent_conversation_id") { "nullif(trim(parent_conversation_id),'')" } else { "NULL" };
-        let nested = if columns.contains(&"nesting_depth") { "coalesce(nesting_depth,0) > 0" } else { "0" };
-        let mut stmt = connection.prepare(&format!("SELECT conversation_id,title,workspace_uris,last_modified_time,
-            {parent}, {nested} FROM conversation_summaries"))?;
-        let rows = stmt.query_map([], |row| {
-            let workspaces: Option<String> = row.get(2)?;
-            let cwd = workspaces.and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
-                .and_then(|uris| uris.iter().find_map(|uri| storage::file_path(uri)));
-            let modified: Option<String> = row.get(3)?;
-            let modified = modified.as_deref().and_then(|value| {
-                chrono::DateTime::parse_from_rfc3339(value)
-                    .or_else(|_| chrono::DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f%:z"))
-                    .ok()
-                    .map(|date| date.timestamp_millis())
-            });
-            let parent_id: Option<String> = row.get(4)?;
-            let child = parent_id.is_some() || row.get(5)?;
-            Ok((row.get(0)?, Summary { title: row.get(1)?, cwd, modified, parent_id, child }))
-        })?;
-        let summaries = rows.collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        let has_fork_parents: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_parents')",
-            [],
-            |row| row.get(0),
+    sqlite_snapshot(path, load)
+        .map_err(|error| format!("无法读取 Antigravity 会话索引 {}：{error}", path.display()))
+}
+
+pub(super) fn load(connection: &Connection) -> storage::ReadResult<Index> {
+    let schema = connection.prepare("SELECT * FROM conversation_summaries LIMIT 0")?;
+    let columns = schema.column_names();
+    let parent = if columns.contains(&"parent_conversation_id") { "nullif(trim(parent_conversation_id),'')" } else { "NULL" };
+    let nested = if columns.contains(&"nesting_depth") { "coalesce(nesting_depth,0) > 0" } else { "0" };
+    let mut stmt = connection.prepare(&format!("SELECT conversation_id,title,workspace_uris,last_modified_time,
+        {parent}, {nested} FROM conversation_summaries"))?;
+    let rows = stmt.query_map([], |row| {
+        let workspaces: Option<String> = row.get(2)?;
+        let cwd = workspaces.and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+            .and_then(|uris| uris.iter().find_map(|uri| storage::file_path(uri)));
+        let modified: Option<String> = row.get(3)?;
+        let modified = modified.as_deref().and_then(|value| {
+            chrono::DateTime::parse_from_rfc3339(value)
+                .or_else(|_| chrono::DateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f%:z"))
+                .ok()
+                .map(|date| date.timestamp_millis())
+        });
+        let parent_id: Option<String> = row.get(4)?;
+        let child = parent_id.is_some() || row.get(5)?;
+        Ok((row.get(0)?, Summary { title: row.get(1)?, cwd, modified, parent_id, child }))
+    })?;
+    let summaries = rows.collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    let has_fork_parents: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_parents')",
+        [],
+        |row| row.get(0),
+    )?;
+    let fork_parents = if has_fork_parents {
+        let mut stmt = connection.prepare(
+            "SELECT conversation_id, nullif(trim(parent_id), '') FROM conversation_parents",
         )?;
-        let fork_parents = if has_fork_parents {
-            let mut stmt = connection.prepare(
-                "SELECT conversation_id, nullif(trim(parent_id), '') FROM conversation_parents",
-            )?;
-            let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?;
-            rows.filter_map(|row| match row {
-                Ok((id, Some(parent))) if parent != id => Some(Ok((id, parent))),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect::<rusqlite::Result<HashMap<_, _>>>()?
-        } else {
-            HashMap::new()
-        };
-        Ok(Index { summaries, fork_parents })
-    }).map_err(|error| format!("无法读取 Antigravity 会话索引 {}：{error}", path.display()))
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)))?;
+        rows.filter_map(|row| match row {
+            Ok((id, Some(parent))) if parent != id => Some(Ok((id, parent))),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?
+    } else {
+        HashMap::new()
+    };
+    Ok(Index { summaries, fork_parents })
 }
 
 pub(super) fn apply(meta: &mut SessionMeta, path: &Path, index: &Index) {

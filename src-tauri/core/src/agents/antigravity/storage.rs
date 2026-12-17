@@ -7,6 +7,7 @@ pub(crate) const USER_PROMPT: i64 = 14;
 pub(crate) const MODEL_RESPONSE: i64 = 15;
 pub(crate) const TOOL_RESULT: i64 = 132;
 /// `trajectory_meta.trajectory_type`：普通会话为 4，侧问（Side Question / `/btw`）为 22。
+pub(super) const CONVERSATION_TRAJECTORY: i64 = 4;
 pub(crate) const SIDE_QUESTION_TRAJECTORY: i64 = 22;
 
 pub(crate) struct ForkSource {
