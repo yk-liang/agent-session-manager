@@ -433,7 +433,7 @@ fn read_chain(
     }
     let thread = meta.codex.as_mut().unwrap();
     thread.empty = Some(!has_activity && meta.real_user_count == 0);
-    activity.remove_redundant_scripts(&mut events, &mut inherited);
+    activity.resolve_scripts(&mut events, &mut inherited);
     Ok(SessionDetail { meta, events, inherited, warnings: Vec::new() })
 }
 

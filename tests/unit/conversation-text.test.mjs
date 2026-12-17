@@ -75,6 +75,43 @@ test('activity rows merge across events and adjacent browsing collapses into one
     ['thinking', ['2.0', '4.0'], 'tool', 'tool']);
 });
 
+test('confirmed scripts join only the adjacent native call and stay attached to it', () => {
+  const script = { type: 'tool_use', id: 'script', name: 'exec', execution: 'native', ops: [{ kind: 'exec', calls: [], lines: 1 }] };
+  const native = { type: 'tool_use', id: 'native', name: 'exec_command', status: 'completed', ops: [{ kind: 'shell', intent: 'git_diff', head: 'git diff' }] };
+  const thinking = { type: 'thinking', thinking: '计划' };
+  const cards = content => {
+    const [row, results] = sessionRows([
+      { type: 'assistant', message: { content } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'script', content: 'Script completed' }] } },
+    ]);
+    assert.equal(results.blocks[0].linked, true);
+    return activityItems(row.blocks).flatMap(entry => entry.type === 'tool'
+      ? [[entry.item.part.content.id, entry.item.script?.content.id, entry.item.script?.result.content]] : []);
+  };
+  assert.deepEqual(cards([script, native]), [['native', 'script', 'Script completed']]);
+  const long = [...Array(40).fill(thinking), script, native].map(block => ({ type: 'assistant', message: { content: [block] } }));
+  assert.deepEqual(visibleSessionRows(sessionRows(long), DEFAULT_VISIBILITY).at(-1), { index: 40, members: [41] });
+  for (const content of [[script, thinking, native], [script, { ...native, id: 'other' }, native], [native, script], [{ ...script, execution: undefined }, native]]) {
+    assert.deepEqual(cards(content).map(([, attached]) => attached), content.filter(block => block.type === 'tool_use').map(() => undefined));
+  }
+});
+
+test('only consecutive polls of one background session collapse', () => {
+  const input = (session, action = 'poll') => ({ kind: 'terminal_input', session, action });
+  const exec = (op, extra) => ({ kind: 'exec', lines: 1, lead: [0, 0], calls: [{ tool: 'write_stdin', ops: [op] }], ...extra });
+  const part = (op, i, result = { type: "tool_result" }) => ({ key: `${i}`, content: { type: 'tool_use', ops: [op] }, result });
+  const groups = (...ops) => activityItems(ops.map((op, i) => Array.isArray(op) ? part(op[0], i, op[1]) : part(op, i)))
+    .map(entry => entry.type === 'tool' ? entry.item.key : entry.items.map(item => item.key));
+  assert.deepEqual(groups(exec(input(7)), input(7), exec(input(7)), exec(input(8)), input(8)), [['0', '1', '2'], ['3', '4']]);
+  const failed = [exec(input(7)), { type: 'tool_result', is_error: true, content: 'Script failed' }];
+  const denied = [exec(input(7)), { type: 'tool_result', is_error: true, content: 'hook denied' }];
+  for (const other of [failed, denied, [exec(input(7)), { status: 'running' }], input(7, 'send'), exec(input(7, 'interrupt')), { kind: 'wait' },
+    exec(input(7), { state: { calls: ['rt'] } }), exec(input(7), { features: ['conditional'] })]) {
+    assert.deepEqual(groups(input(7), input(7), other, input(7)), [['0', '1'], '2', '3']);
+  }
+  assert.deepEqual(groups({ kind: 'read', path: 'a' }, { kind: 'read', path: 'b' }, input(7), input(7)), [['0', '1'], ['2', '3']]);
+});
+
 test('tool status resolves denied, cancelled, exit-one outcomes and multi-block errors consistently', () => {
   const item = (result, op) => ({ key: 't', index: 0, op, part: { key: 't', content: { type: 'tool_use' }, result } });
   assert.equal(itemStatus(item({ type: 'tool_result', status: 'cancelled', content: 'details' })), 'cancelled');

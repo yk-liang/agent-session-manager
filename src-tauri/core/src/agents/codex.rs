@@ -141,7 +141,7 @@ fn parse_rollout(path: &Path, collect_events: bool) -> super::ParseOutcome<Parse
     );
     match &mut parsed {
         super::ParseOutcome::Ok(rollout) | super::ParseOutcome::Degraded(rollout, _) => {
-            activity.remove_redundant_scripts(&mut rollout.events, &mut rollout.inherited);
+            activity.resolve_scripts(&mut rollout.events, &mut rollout.inherited);
         }
         super::ParseOutcome::Failed(_) => {}
     }
@@ -333,6 +333,7 @@ fn read_rollout(
             } else if in_fork_copy {
                 in_fork_copy = false;
                 parsed.inherited = parsed.events.len();
+                activity.leave_inherited();
             }
         }
         let timestamp = envelope
@@ -457,22 +458,25 @@ fn read_rollout(
             shallow.kind.as_deref(),
             Some("local_shell_call" | "local_shell_call_output" | "web_search_call" | "tool_search_call")
         );
+        // 脚本里的会话函数由之前的日志行定义，只能在顺序读取时确认；描述随本行一起生成，避免重复解析。
+        let mut script_op = None;
         if collect_events {
             match (shallow.kind.as_deref(), &shallow.call_id) {
                 (Some("function_call" | "custom_tool_call"), Some(id)) => {
                     activity.calls.insert(id.clone());
                     if shallow.name.as_deref() == Some("exec") {
-                        let metadata = shallow.internal_chat_message_metadata_passthrough
-                            .and_then(|raw| serde_json::from_str::<ExecMetadata>(raw.get()).ok());
-                        let input = shallow.input.and_then(|input| serde_json::from_str::<String>(input.get()).ok());
-                        if let (Some(metadata), Some(at), Some(input)) = (metadata, super::timestamp(ts), input) {
-                            activity.start_exec(id, metadata.turn_id, at.timestamp_millis(), &input, parsed.cwd.as_deref());
+                        if let Some(input) = shallow.input.and_then(|input| serde_json::from_str::<String>(input.get()).ok()) {
+                            let started = shallow.internal_chat_message_metadata_passthrough
+                                .and_then(|raw| serde_json::from_str::<ExecMetadata>(raw.get()).ok())
+                                .zip(super::timestamp(ts))
+                                .map(|(metadata, at)| (metadata.turn_id, at.timestamp_millis()));
+                            script_op = activity.start_exec(id, started, &input, parsed.cwd.as_deref(), mode == ReadMode::View);
                         }
                     }
                 }
                 (Some("custom_tool_call_output"), Some(id)) => {
-                    if let (Some(at), Some(output)) = (super::timestamp(ts), shallow.output) {
-                        activity.finish_exec(id, at.timestamp_millis(), output);
+                    if let Some(output) = shallow.output {
+                        activity.finish_exec(id, super::timestamp(ts).map(|at| at.timestamp_millis()), output);
                     }
                 }
                 _ => {}
@@ -555,13 +559,17 @@ fn read_rollout(
                         let block = if call {
                             let name = shallow.name.unwrap_or_else(|| "?".into());
                             let mut block = json!({"type":"tool_use","id":shallow.call_id.unwrap_or_default(),"name":name,"deferred":token});
-                            let input = match (shallow.arguments, shallow.input) {
-                                (Some(arguments), _) => serde_json::from_str::<String>(arguments.get()).ok()
-                                    .and_then(|arguments| serde_json::from_str::<Value>(&arguments).ok()),
-                                (None, Some(input)) => serde_json::from_str::<Value>(input.get()).ok(),
-                                _ => None,
+                            let ops = if let Some(op) = script_op {
+                                vec![op]
+                            } else {
+                                let input = match (shallow.arguments, shallow.input) {
+                                    (Some(arguments), _) => serde_json::from_str::<String>(arguments.get()).ok()
+                                        .and_then(|arguments| serde_json::from_str::<Value>(&arguments).ok()),
+                                    (None, Some(input)) => serde_json::from_str::<Value>(input.get()).ok(),
+                                    _ => None,
+                                };
+                                input.map(|input| tools::describe(&name, &input)).unwrap_or_default()
                             };
-                            let ops = input.map(|input| tools::describe(&name, &input)).unwrap_or_default();
                             if !ops.is_empty() {
                                 block["ops"] = json!(ops.into_iter().map(super::tool_ops::Op::summary).collect::<Vec<_>>());
                             }

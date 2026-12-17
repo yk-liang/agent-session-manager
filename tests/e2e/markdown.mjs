@@ -63,10 +63,25 @@ const init=({long=false,enabled=false,blocked=false}={})=>async(page)=>{
           {tool:'apply_patch',ops:[{kind:'edit',path:'src/fixture.ts',added:1,removed:1,hunks:[{old_start:null,new_start:null,lines:['-before','+after']}]}]},
         ],lead:[2,0],lines:3,features:['parallel']}]},
         {type:'tool_use',id:'code-only',name:'exec',input:"const saved = load('fixture');\ntext(saved.length);",ops:[
-          {kind:'exec',calls:[],lines:2,features:['state']},
+          {kind:'exec',calls:[],lines:2,state:{reads:['fixture']}},
         ]},
+        ...[
+          ['define-functions',{defines:['sh','poll']}],
+          ['call-function',{calls:['rt']}],
+          ['update-function',{writes:['del2'],calls:['del2'],reads:['del']}],
+          ['write-state',{writes:['out','']}],
+        ].map(([id,state])=>({type:'tool_use',id,name:'exec',input:id,ops:[{kind:'exec',calls:[],lines:9,state}]})),
+        {type:'tool_use',id:'plain-js',name:'exec',input:'text(1);',ops:[{kind:'exec',calls:[],lines:1}]},
+        {type:'tool_use',id:'linked-script',name:'exec',deferred:'linked-script',execution:'linked-command',ops:[
+          {kind:'exec',lines:1,calls:[],state:{calls:['sh']}},
+        ]},
+        {type:'tool_use',id:'linked-command',name:'exec_command',status:'completed',input:{cmd:'npm test -- linked.ts'},
+          ops:[{kind:'shell',intent:'test',head:'npm test -- linked.ts',command:'npm test -- linked.ts'}]},
+        ...[8000,9000].map(wait=>({type:'tool_use',id:`poll-${wait}`,name:'exec',input:`await eval(load("poll"))(32511,${wait})`,ops:[
+          {kind:'exec',calls:[],lines:1,state:{calls:['poll'],poll:32511}},
+        ]})),
         {type:'tool_use',id:'runtime',name:'exec',input:"for(const cmd of load('commands')) await tools.exec_command({cmd});",ops:[
-          {kind:'exec',calls:[{tool:'exec_command',expression:'({cmd})'}],lead:[0,0],lines:1,features:['loop','state']},
+          {kind:'exec',calls:[{tool:'exec_command',expression:'({cmd})'}],lead:[0,0],lines:1,features:['loop'],state:{reads:['commands']}},
         ]},
         {type:'tool_use',id:'poll',name:'exec',input:'text(await tools.write_stdin({session_id:42,chars:""}))',ops:[
           {kind:'exec',calls:[{tool:'write_stdin',ops:[{kind:'terminal_input',session:42,action:'poll'}],input:{session_id:42,chars:''}}],lead:[0,0],lines:1},
@@ -101,6 +116,9 @@ const init=({long=false,enabled=false,blocked=false}={})=>async(page)=>{
           {status:'fulfilled',value:{output:'More stdout\n',session_id:42,exit_code:7}},
           {status:'rejected',reason:'fixture rejection'},
         ],null,2)}]},
+        {type:'tool_result',tool_use_id:'linked-script',content:'Script completed\nOutput:\nscript log'},
+        {type:'tool_result',tool_use_id:'linked-command',content:'native output'},
+        ...[8000,9000].map(wait=>({type:'tool_result',tool_use_id:`poll-${wait}`,content:`Script completed\nOutput:\noutput ${wait}`})),
         {type:'tool_result',tool_use_id:'poll',content:'Script running with cell ID g25',status:'running'},
         {type:'tool_result',tool_use_id:'find',deferred:'find-output'},
       ]}}],
@@ -138,6 +156,7 @@ const init=({long=false,enabled=false,blocked=false}={})=>async(page)=>{
       if(cmd==='read_tool_payload'){
         if(args.token==='find-output')return await new Promise(resolve => { state.finishFind = () => resolve({type:'tool_result',content:'Chunk ID: test\nWall time: 1s\nOutput:\ndocs/example.md',output:'docs/example.md'}); });
         if(args.token==='denied-output')return {type:'tool_result',tool_use_id:'denied',content:"The user doesn't want to proceed with this tool use."};
+        if(args.token==='linked-script')return {type:'tool_use',id:'linked-script',name:'exec',input:'await eval(load("sh"))("npm test -- linked.ts")'};
         if(args.token==='ask-input')return {type:'tool_use',id:'ask',name:'AskUserQuestion',input:{context:'完整提问参数'}};
         if(args.token==='pi-skill-input')return {type:'tool_use',id:'pi-skill',name:'read',input:{path:skillPath},ops:[{kind:'skill',name:'pi-fixture',path:skillDir,body:skillBody}]};
         return args.token==='tool-input'?{type:'tool_use',id:'call',name:'fixture',input:{value:'**原样**',command:'git status --short'}}:{type:'tool_result',tool_use_id:'call',content:'# 结果标题\n**保持原文**'};
@@ -416,7 +435,33 @@ try{
   assert.equal(await wrapped.locator('[data-kind="output"] pre.code').textContent(),'Combined stdout\n\n退出码 7 · 后台会话 42\nMore stdout\n\nPromise 被拒绝\nfixture rejection');
   await wrapped.getByRole('tab',{name:'JavaScript'}).click();
   assert.match(await wrapped.locator('.tool-input-code').textContent(),/^const r = await Promise\.allSettled/);
-  const code = page.locator('.collapsible.exec').filter({hasText:'读写脚本状态'});
+  const code = page.locator('.collapsible.exec').filter({hasText:'读取状态 fixture'});
+  assert.equal(await code.locator('.op-chip').count(),0);
+  for(const title of ['定义函数 sh、poll','调用函数 rt','更新并调用 del2','写入状态 out']){
+    const card=page.locator('.collapsible.exec').filter({has:page.getByText(title,{exact:true})});
+    assert.equal(await card.locator('.op-main').textContent(),title);
+  }
+  assert.equal(await page.locator('.collapsible.exec').filter({hasText:'JavaScript 1 行'}).locator('.op-main').textContent(),'JavaScript 1 行');
+  const linked=page.locator('.collapsible.tool.op').filter({hasText:'linked.ts'});
+  assert.equal(await linked.count(),1);
+  await linked.locator('.collapsible-head').click();
+  assert.equal(await linked.locator('.tool-command .code').textContent(),'npm test -- linked.ts');
+  assert.equal(await linked.locator('[data-kind="output"] pre.code').textContent(),'native output');
+  await linked.getByRole('tab',{name:'脚本输出',exact:true}).click();
+  assert.equal(await linked.getByRole('tabpanel',{name:'脚本输出',exact:true}).locator('pre.code').textContent(),'script log');
+  assert.equal(await page.evaluate(()=>window.__MD__.calls.some(call=>call.args.token==='linked-script')),false);
+  await linked.getByRole('tab',{name:'JavaScript',exact:true}).click();
+  await linked.locator('.tool-input-code').waitFor();
+  assert.equal(await linked.locator('.tool-input-code').textContent(),'await eval(load("sh"))("npm test -- linked.ts")');
+  const polls=page.locator('.collapsible.call-group').filter({hasText:'读取后台输出 会话 32511'});
+  await polls.locator('.collapsible-head').click();
+  const pollCards=polls.locator('.collapsible.exec');
+  assert.equal(await pollCards.count(),2);
+  for(const [i,wait] of [8000,9000].entries()){
+    await pollCards.nth(i).locator('.collapsible-head').click();
+    assert.equal(await pollCards.nth(i).locator('[data-kind="output"] pre.code').first().textContent(),`output ${wait}`);
+    assert.equal(await pollCards.nth(i).locator('.tool-input-code').textContent(),`await eval(load("poll"))(32511,${wait})`);
+  }
   await code.locator('.collapsible-head').click();
   assert.equal(await code.getByRole('tablist',{name:'输入的展示方式'}).count(),0);
   assert.equal(await code.locator('.tool-input-code').textContent(),"const saved = load('fixture');\ntext(saved.length);");

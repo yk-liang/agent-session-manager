@@ -1,15 +1,18 @@
 //! Codex `exec` 的 JavaScript 单元：静态找出其中的 `tools.*` 调用，参数求得出时按同名工具单独调用的规则描述。
 mod ast;
+mod state;
 
-use super::super::tool_ops::{first_line, line_count, text, ExecCall, ExecFeature, Op};
+pub(super) use state::{Candidate, Tracker};
+
+use super::super::tool_ops::{first_line, line_count, text, ExecCall, ExecFeature, ExecState, Op};
 use ast::{
-    arguments, body_written_names, children, creates_scope, hoisted_names, is_field, key_name,
+    arguments, body_written_names, children, creates_scope, direct_tool, hoisted_names, is_field, is_optional_call, key_name,
     literal_string, member_call, mutating_call_target, only_child, parse, pattern_names,
-    root_identifier, scope_names, source, template, unescape, unparen, MAX_SOURCE_BYTES,
+    root_identifier, scope_names, sole_argument, source, template, unescape, unparen, MAX_SOURCE_BYTES,
 };
 use serde_json::{Map, Value};
 use std::{borrow::Cow, collections::{HashMap, HashSet}};
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
 /// 遍历字面量数组的循环按元素展开成多次调用，元素再多或累计展开超限时只保留一次带表达式的调用。
 const MAX_EXPANSION: usize = 12;
@@ -649,10 +652,7 @@ impl<'s> Description<'s> {
                 let call = self.decode(&name, node);
                 self.calls.push(call);
             }
-            self.call_features(node, function);
-        }
-        if matches!(source(function, self.script), "load" | "store") {
-            push_feature(&mut self.features, ExecFeature::State);
+            self.call_features(node);
         }
     }
 
@@ -699,8 +699,8 @@ impl<'s> Description<'s> {
     }
 
     /// 调用在循环体、并发包装或条件分支里才算；`for (… of await Promise.all([…]))` 的迭代对象只求值一次。
-    fn call_features(&mut self, node: Node<'_>, function: Node<'_>) {
-        if children(node).chain(children(function)).any(|child| child.kind() == "optional_chain") {
+    fn call_features(&mut self, node: Node<'_>) {
+        if is_optional_call(node) {
             push_feature(&mut self.features, ExecFeature::Conditional);
         }
         let mut child = node;
@@ -749,44 +749,55 @@ fn lead(calls: &[ExecCall]) -> Option<(usize, usize)> {
     }).rev().max_by_key(|(_, _, weight)| *weight).map(|(call, op, _)| (call, op))
 }
 
-pub(super) fn describe(script: &str) -> Op {
-    let lines = line_count(script);
-    let Some(tree) = parse(script) else {
-        return Op::Exec { lines, calls: vec![], lead: None, features: vec![] };
-    };
-    let root = tree.root_node();
-    if root.has_error() {
-        return Op::Exec { lines, calls: vec![], lead: None, features: vec![ExecFeature::Invalid] };
-    }
-    let mut description = Description::new(script);
-    description.visit(root);
-    let Description { calls, features, .. } = description;
-    Op::Exec { lines, lead: lead(&calls), calls, features }
+/// 一次解析供工具描述、状态识别与执行记录配对共用。
+pub(super) struct Script<'s> {
+    source: &'s str,
+    tree: Option<Tree>,
 }
 
-/// 只调用一次工具、参数全能求出的包装脚本：`await tools.x(…)` 或 `text(await tools.x(…))`。
-pub(super) fn wrapper(script: &str) -> Option<ExecCall> {
-    let tree = parse(script)?;
-    let root = tree.root_node();
-    if root.has_error() { return None; }
-    let statement = only_child(root)?;
-    if statement.kind() != "expression_statement" { return None; }
-    let mut expression = unparen(only_child(statement)?);
-    if expression.kind() == "call_expression" && source(expression.child_by_field_name("function")?, script) == "text" {
-        expression = unparen(only_child(arguments(expression)?)?);
+impl<'s> Script<'s> {
+    pub fn new(source: &'s str) -> Self {
+        Self { source, tree: parse(source) }
     }
-    if expression.kind() != "await_expression" { return None; }
-    let call = unparen(only_child(expression)?);
-    let function = call.child_by_field_name("function")?;
-    if call.kind() != "call_expression" || children(call).chain(children(function)).any(|node| node.kind() == "optional_chain") {
-        return None;
+
+    pub fn describe(&self, state: Option<ExecState>) -> Op {
+        let lines = line_count(self.source);
+        let Some(root) = self.tree.as_ref().map(Tree::root_node) else {
+            return Op::Exec { lines, calls: vec![], lead: None, features: vec![], state: None };
+        };
+        if root.has_error() {
+            return Op::Exec { lines, calls: vec![], lead: None, features: vec![ExecFeature::Invalid], state: None };
+        }
+        let mut description = Description::new(self.source);
+        description.visit(root);
+        let Description { calls, features, .. } = description;
+        Op::Exec { lines, lead: lead(&calls), calls, features, state }
     }
-    let (object, name) = member_call(function, script)?;
-    if object != "tools" {
-        return None;
+
+    /// 唯一的语句是 await 调用或 text(await 调用)。
+    fn sole_call(&self) -> Option<Node<'_>> {
+        let root = self.tree.as_ref()?.root_node();
+        if root.has_error() { return None; }
+        let statement = only_child(root)?;
+        if statement.kind() != "expression_statement" { return None; }
+        let expression = unparen(only_child(statement)?);
+        let expression = sole_argument(expression, "text", self.source).map_or(expression, unparen);
+        if expression.kind() != "await_expression" { return None; }
+        let call = unparen(only_child(expression)?);
+        (call.kind() == "call_expression" && !is_optional_call(call)).then_some(call)
     }
-    let call = Description::new(script).decode(&name, call);
-    call.expression.is_none().then_some(call)
+
+    pub fn wrapper(&self) -> Option<ExecCall> {
+        let call = self.sole_call()?;
+        let name = direct_tool(call, self.source)?;
+        let call = Description::new(self.source).decode(&name, call);
+        call.expression.is_none().then_some(call)
+    }
+}
+
+pub(super) fn describe(script: &str) -> Op {
+    let script = Script::new(script);
+    script.describe(state::Access::read(&script).summary())
 }
 
 #[cfg(test)]

@@ -134,16 +134,39 @@ fn is_text(kind: Option<&str>) -> bool {
     kind.is_some_and(|kind| TEXT_BLOCK_TYPES.contains(&kind))
 }
 
-pub(super) fn script_completed(output: &RawValue) -> bool {
+/// 新版日志把脚本状态和每次输出分成独立内容块，旧版都放在一个字符串中。
+pub(super) fn script_completed(output: &RawValue, poll: Option<u64>) -> bool {
     #[derive(Deserialize)]
     struct Part {
-        text: Option<String>,
+        text: String,
     }
-    let first = match serde_json::from_str::<Vec<&RawValue>>(output.get()) {
-        Ok(parts) => parts.first().and_then(|part| serde_json::from_str::<Part>(part.get()).ok()).and_then(|part| part.text),
-        Err(_) => serde_json::from_str::<String>(output.get()).ok(),
-    };
-    first.is_some_and(|text| text.starts_with("Script completed"))
+    let read = |part: &&RawValue| serde_json::from_str::<Part>(part.get()).ok().map(|part| part.text);
+    let parts = serde_json::from_str::<Vec<&RawValue>>(output.get()).unwrap_or_default();
+    let first = parts.first().and_then(read).or_else(|| serde_json::from_str::<String>(output.get()).ok());
+    let Some(header) = first.filter(|text| text.starts_with("Script completed")) else { return false };
+    let Some(session) = poll else { return true };
+    match parts.as_slice() {
+        [] | [_] => header.split_once("\nOutput:").is_some_and(|(_, body)| poll_result(body, session)),
+        [_, body] => read(body).is_some_and(|body| poll_result(&body, session)),
+        _ => false,
+    }
+}
+
+/// 成功轮询时命令仍在运行（返回会话号）或已经结束（返回退出码）。
+fn poll_result(body: &str, session: u64) -> bool {
+    #[derive(Deserialize)]
+    struct ResultChunk<'a> {
+        chunk_id: &'a str,
+        session_id: Option<u64>,
+        exit_code: Option<i64>,
+    }
+    serde_json::from_str::<ResultChunk>(body).is_ok_and(|chunk| {
+        !chunk.chunk_id.is_empty() && match (chunk.session_id, chunk.exit_code) {
+            (Some(id), None) => id == session,
+            (None, Some(0)) => true,
+            _ => false,
+        }
+    })
 }
 
 pub(super) fn raw_status(output: &RawValue) -> Status {

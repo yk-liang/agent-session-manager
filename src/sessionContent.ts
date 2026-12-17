@@ -34,6 +34,7 @@ function blocks(content: unknown, row: number): SessionBlock[] {
       output: string("output"), output_file: string("output_file"),
       exit_code: typeof block.exit_code === "number" ? block.exit_code : undefined,
       script_result: typeof block.script_result === "object" && block.script_result !== null ? block.script_result as ContentBlock : undefined,
+      execution: string("execution"),
       source: block.source, url: string("url"), image_url: string("image_url"), uri: string("uri"), filename: string("filename"),
       ops: Array.isArray(block.ops) ? block.ops as ToolOp[] : undefined,
     } }];
@@ -143,7 +144,9 @@ export function visibleSessionRows(rows: SessionRow[], visibility: Visibility, f
     if (!rowVisible(row, visibility)) continue;
     const onlyActivity = row.blocks.every(part => visibleBlockKind(part, visibility) !== "message");
     const open = visible[visible.length - 1];
-    if (openActivity && onlyActivity && row.blocks.length && open.members.length < MAX_MERGED_ROWS) open.members.push(index);
+    // 为已配对的执行记录留一位，避免虚拟行边界把一张卡片拆开。
+    const limit = row.blocks[0]?.content.execution ? MAX_MERGED_ROWS - 1 : MAX_MERGED_ROWS;
+    if (openActivity && onlyActivity && row.blocks.length && open.members.length < limit) open.members.push(index);
     else visible.push({ index, members: [] });
     openActivity = lastKind(row, visibility) === "activity";
   }

@@ -208,6 +208,8 @@ export interface ContentBlock {
   output_file?: string;
   exit_code?: number;
   script_result?: ContentBlock;
+  /** 脚本经会话函数转交的那次调用的 ID；两者各自保留，相邻时合成一张卡片。 */
+  execution?: string;
   /** 后端给出的操作描述；延迟加载时只带标题所需字段，正文随原始数据一起读取。 */
   ops?: ToolOp[];
 }
@@ -296,14 +298,23 @@ export interface ExecCall {
   expression?: string;
 }
 
-type ExecFeature = "parallel" | "loop" | "conditional" | "state" | "invalid";
+type ExecFeature = "parallel" | "loop" | "conditional" | "invalid";
+
+/** exec 脚本访问的会话状态键；`calls` 是取出执行、但不能确认具体操作的函数，键名未知时为空串。 */
+export interface ExecState {
+  poll?: number;
+  defines?: string[];
+  calls?: string[];
+  reads?: string[];
+  writes?: string[];
+}
 
 export type ToolOp =
   | BrowseOp
   | ChangeOp
   | ShellOp
   | ({ kind: "script" } & ScriptInfo)
-  | { kind: "exec"; calls: ExecCall[]; lines: number; lead?: [number, number]; features?: ExecFeature[] }
+  | { kind: "exec"; calls: ExecCall[]; lines: number; lead?: [number, number]; features?: ExecFeature[]; state?: ExecState }
   | { kind: "skill"; name: string; args?: string; path?: string; body?: string }
   | { kind: "web_search"; queries: string[]; domain?: string; results?: number }
   | { kind: "web_fetch"; url: string; prompt?: string; find?: boolean }
