@@ -15,7 +15,7 @@ pub(super) struct DocumentKey {
 }
 
 /// 会话全部源文件的路径与版本，SQLite 同时包含 WAL。
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct SourceVersion {
     files: Vec<PathBuf>,
     revisions: Vec<Revision>,
@@ -45,6 +45,10 @@ struct Entry {
 
 pub(super) struct DocumentCache {
     entries: HashMap<DocumentKey, Entry>,
+    /// 预热读过却没能缓存的会话及读取前的版本（读取期间变化、读取失败或放不下）。
+    /// 同版本不再预热，版本变化后走限速重建；成功缓存或会话移出目录时清除。
+    /// 缓存超过 7/8 时，`entries` 里没有记录的会话，即使版本变了、有失败记录，也不预热。
+    skipped: HashMap<DocumentKey, SourceVersion>,
     bytes: usize,
     limit: usize,
     round: u64,
@@ -52,7 +56,7 @@ pub(super) struct DocumentCache {
 
 impl DocumentCache {
     pub fn new(limit: usize) -> Self {
-        Self { entries: HashMap::new(), bytes: 0, limit, round: 0 }
+        Self { entries: HashMap::new(), skipped: HashMap::new(), bytes: 0, limit, round: 0 }
     }
 
     /// 开始一轮搜索。本轮范围内的缓存不会被淘汰，范围超出容量时保留已有部分，而不是逐个替换。
@@ -75,13 +79,20 @@ impl DocumentCache {
         self.entries.get(key).map(|entry| entry.document.clone())
     }
 
-    /// 接近上限时不再预热新会话，避免反复读取放不下的正文。
+    /// 接近上限时只重建 `entries` 里已有记录的会话：替换旧正文占用基本不变，新增一份则净增占用。
     pub fn upkeep(&self, key: &DocumentKey, version: &SourceVersion) -> Upkeep {
-        match self.entries.get(key) {
-            Some(entry) if entry.version == *version => Upkeep::Nothing,
-            Some(_) => Upkeep::Rebuild,
-            None if self.bytes >= self.limit / 8 * 7 => Upkeep::Nothing,
-            None => Upkeep::Build,
+        let cached = self.entries.get(key).map(|entry| &entry.version);
+        if cached.is_none() && self.bytes >= self.limit / 8 * 7 {
+            return Upkeep::Nothing;
+        }
+        // 重建失败时旧正文可能仍在缓存中，同一失败版本无需再次预热。
+        let skipped = self.skipped.get(key);
+        if skipped == Some(version) || cached == Some(version) {
+            Upkeep::Nothing
+        } else if skipped.is_some() || cached.is_some() {
+            Upkeep::Rebuild
+        } else {
+            Upkeep::Build
         }
     }
 
@@ -97,33 +108,45 @@ impl DocumentCache {
             let Some(idle) = idle else { return };
             self.remove(&idle);
         }
-        self.store(key, version, document);
-    }
-
-    /// 存入预热结果。构建期间搜索可能已写入更新的正文，此时放弃较早的结果；预热不淘汰其他缓存。
-    pub fn replace_if_unchanged(
-        &mut self,
-        previous: Option<&Arc<Document>>,
-        key: DocumentKey,
-        version: SourceVersion,
-        document: Document,
-    ) {
-        let current = self.entries.get(&key).map(|entry| &entry.document);
-        if current.map(Arc::as_ptr) == previous.map(Arc::as_ptr) {
-            self.remove(&key);
+        // 超过总预算的会话放不下，本次搜索仍使用已读到的正文。
+        if self.fits(size) {
             self.store(key, version, document);
         }
     }
 
-    fn store(&mut self, key: DocumentKey, version: SourceVersion, document: Document) {
-        if self.fits(document.size()) {
-            self.bytes += document.size();
-            self.entries.insert(key, Entry { version, document: Arc::new(document), round: self.round });
+    /// 前台可能已在预热期间更新缓存，迟到的正文和失败记录都不能覆盖前台结果。
+    pub fn finish_warmup(
+        &mut self,
+        previous: Option<&Arc<Document>>,
+        key: DocumentKey,
+        version: SourceVersion,
+        document: Option<Document>,
+    ) {
+        let current = self.entries.get(&key).map(|entry| &entry.document);
+        if current.map(Arc::as_ptr) != previous.map(Arc::as_ptr) {
+            return;
         }
+        if let Some(document) = document {
+            self.remove(&key);
+            if self.fits(document.size()) {
+                self.store(key, version, document);
+                return;
+            }
+        }
+        // 只跳过读取前的版本，读取期间产生的新版本仍需重建。
+        self.skipped.insert(key, version);
+    }
+
+    /// 调用方须先确认 `fits`。
+    fn store(&mut self, key: DocumentKey, version: SourceVersion, document: Document) {
+        self.bytes += document.size();
+        self.skipped.remove(&key);
+        self.entries.insert(key, Entry { version, document: Arc::new(document), round: self.round });
     }
 
     pub fn retain(&mut self, keep: impl Fn(&DocumentKey) -> bool) {
         self.entries.retain(|key, _| keep(key));
+        self.skipped.retain(|key, _| keep(key));
         self.bytes = self.entries.values().map(|entry| entry.document.size()).sum();
     }
 
@@ -140,5 +163,10 @@ impl DocumentCache {
     #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    #[cfg(test)]
+    pub fn skipped(&self) -> usize {
+        self.skipped.len()
     }
 }

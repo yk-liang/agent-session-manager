@@ -201,7 +201,7 @@ impl SearchEngine {
             .map_or(Upkeep::Nothing, |version| lock(&self.documents).upkeep(&key, &version))
     }
 
-    /// 预热一条会话；读取失败时留给搜索重试并计入跳过数。
+    /// 预热一条会话；未能缓存时记下读取前的版本，搜索仍会按需读取。
     fn build(
         &self,
         source: &dyn AgentSource,
@@ -211,12 +211,18 @@ impl SearchEngine {
     ) {
         let key = DocumentKey { scope: Scope::of(source), session: meta.into() };
         let previous = lock(&self.documents).document(&key);
-        if let Ok(Some((version, document))) = Self::read(source, meta, SourceVersion::of(meta), reader, cancelled) {
-            self.commit(&key, meta, |documents| {
-                documents.replace_if_unchanged(previous.as_ref(), key.clone(), version, document);
-            });
-        }
+        let Some(version) = SourceVersion::of(meta) else { return };
+        let result = Self::read(source, meta, Some(version.clone()), reader, cancelled);
         reader.release();
+        let document = match result {
+            Ok(Some((_, document))) => Some(document),
+            // 被前台请求打断时由预热队列重排，不算未能缓存。
+            _ if cancelled() => return,
+            _ => None,
+        };
+        self.commit(&key, meta, |documents| {
+            documents.finish_warmup(previous.as_ref(), key.clone(), version, document);
+        });
     }
 
     fn search(

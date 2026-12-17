@@ -26,7 +26,7 @@ struct State {
     catalogs: VecDeque<(&'static str, std::vec::IntoIter<Arc<SessionMeta>>)>,
     /// 尚未打开过、需要自行扫描目录的来源。
     scans: VecDeque<&'static str>,
-    /// 建立缓存后源文件又有变化的会话。
+    /// 缓存成功或预热失败后源文件又有变化的会话，统一限速重建。
     outdated: VecDeque<(&'static str, Arc<SessionMeta>)>,
     rebuild_after: Option<Instant>,
     foreground: usize,

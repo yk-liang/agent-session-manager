@@ -11,7 +11,7 @@ const OPTIONS: FamilyOptions = FamilyOptions::QODER;
 struct Fixture {
     dir: tempfile::TempDir,
     reads: AtomicUsize,
-    on_read: Option<Box<dyn Fn() + Send + Sync>>,
+    on_read: Option<Box<dyn Fn() -> Result<(), String> + Send + Sync>>,
 }
 
 impl Fixture {
@@ -71,7 +71,7 @@ impl AgentSource for Fixture {
     fn read_session(&self, project: &str, id: &str) -> Result<SessionDetail, String> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         if let Some(callback) = &self.on_read {
-            callback();
+            callback()?;
         }
         claude_family::read_session(&self.dir.path().join("projects"), project, id, OPTIONS)
     }
@@ -154,6 +154,7 @@ fn file_replacement_wal_change_and_deletion_invalidate_cached_text() {
     assert_eq!(search(&engine, &fixture, &targets, "needle", 2).hits.len(), 1);
     assert_eq!(fixture.reads(), 1);
     fs::write(&wal, "changed WAL").unwrap();
+    assert_eq!(engine.upkeep(&fixture, &catalog.sessions[0]), Upkeep::Rebuild, "WAL 刚更新也应安排重建");
     search(&engine, &fixture, &targets, "needle", 3);
     assert_eq!(fixture.reads(), 2);
     fixture.write("one", "aaaa", &[message("new replacement text")]);
@@ -176,6 +177,7 @@ fn obsolete_search_stops_before_reading_more_sessions() {
         let engine = engine.clone();
         move || {
             engine.cancel(2);
+            Ok(())
         }
     }));
     let result = engine
@@ -292,6 +294,7 @@ fn warming_does_not_restore_a_session_removed_while_it_was_read() {
         let engine = engine.clone();
         move || {
             lock(&engine.catalogs).insert(scope.clone(), LocatedSessions::new());
+            Ok(())
         }
     }));
     engine.build(&fixture, &meta, &mut DocumentReader::new().unwrap(), &|| false);
@@ -312,4 +315,132 @@ fn warming_yields_to_foreground_requests_and_stops() {
     fixture.register(&engine);
     engine.warming.stop();
     assert!(engine.warming.next().is_none());
+}
+
+#[test]
+fn warming_skips_failed_rebuilds_but_foreground_search_can_retry() {
+    let mut fixture = Fixture::new();
+    fixture.write("one", "aaaa", &[message("old")]);
+    let engine = SearchEngine::new(1024);
+    let targets = fixture.register(&engine);
+    let meta = fixture.catalog(true).unwrap().sessions.remove(0);
+    let mut reader = DocumentReader::new().unwrap();
+    engine.build(&fixture, &meta, &mut reader, &|| false);
+    assert!(lock(&engine.documents).bytes() > 0);
+
+    fixture.write("one", "aaaa", &[message("updated")]);
+    assert_eq!(engine.upkeep(&fixture, &meta), Upkeep::Rebuild);
+    fixture.on_read = Some(Box::new(|| Err("Simulated read failure".into())));
+    engine.build(&fixture, &meta, &mut reader, &|| false);
+    fixture.register(&engine);
+    assert_eq!(lock(&engine.documents).skipped(), 1);
+    assert_eq!(engine.upkeep(&fixture, &meta), Upkeep::Nothing, "旧缓存不能触发同一失败版本的重建");
+
+    fixture.on_read = None;
+    assert_eq!(search(&engine, &fixture, &targets, "updated", 1).hits.len(), 1);
+    assert_eq!(lock(&engine.documents).skipped(), 0, "前台搜索成功后清除失败记录");
+    assert_eq!(engine.upkeep(&fixture, &meta), Upkeep::Nothing);
+}
+
+#[test]
+fn warming_does_not_reread_an_unchanged_session_it_could_not_cache() {
+    let fixture = Fixture::new();
+    let text: String = (0..400).map(|n| format!("{n} needle ")).collect();
+    fixture.write("one", "aaaa", &[message(&text)]);
+    let engine = SearchEngine::new(64);
+    fixture.register(&engine);
+    let meta = || fixture.catalog(true).unwrap().sessions.remove(0);
+    assert_eq!(engine.upkeep(&fixture, &meta()), Upkeep::Build);
+    engine.build(&fixture, &meta(), &mut DocumentReader::new().unwrap(), &|| false);
+    assert_eq!((fixture.reads(), lock(&engine.documents).bytes()), (1, 0));
+    assert_eq!(engine.upkeep(&fixture, &meta()), Upkeep::Nothing, "放不下的会话版本不变时不再重读");
+
+    fixture.write("one", "aaaa", &[message(&format!("{text} changed"))]);
+    assert_eq!(engine.upkeep(&fixture, &meta()), Upkeep::Rebuild, "版本变化后走限速重建");
+    fs::remove_file(fixture.file("one", "aaaa")).unwrap();
+    fixture.register(&engine);
+    assert_eq!(lock(&engine.documents).skipped(), 0, "移出目录的会话不保留跳过记录");
+}
+
+#[test]
+fn warming_respects_capacity_for_skipped_sessions_but_can_replace_cached_ones() {
+    let fixture = Fixture::new();
+    let large: String = (0..400).map(|n| format!("{n} needle ")).collect();
+    fixture.write("one", "aaaa", &[message(&large)]);
+    fixture.write("one", "bbbb", &[message("needle")]);
+    let mut reader = DocumentReader::new().unwrap();
+    reader.index(&[message("needle")]);
+    let limit = reader.pack().unwrap().size();
+    let engine = SearchEngine::new(limit);
+    let catalog = fixture.catalog(true).unwrap();
+    engine.register(&fixture, &catalog);
+    let session = |id: &str| catalog.sessions.iter().find(|meta| meta.session_id == id).unwrap();
+    let (skipped, cached) = (session("aaaa"), session("bbbb"));
+    engine.build(&fixture, skipped, &mut reader, &|| false);
+    engine.build(&fixture, cached, &mut reader, &|| false);
+    assert_eq!(lock(&engine.documents).bytes(), limit);
+
+    fixture.write("one", "aaaa", &[message(&format!("{large} changed"))]);
+    fixture.write("one", "bbbb", &[message("changed")]);
+    fixture.register(&engine);
+    assert_eq!(engine.upkeep(&fixture, skipped), Upkeep::Nothing, "没有旧正文可替换时仍受容量限制");
+    assert_eq!(engine.upkeep(&fixture, cached), Upkeep::Rebuild, "已有缓存仍可限速重建");
+
+    fs::remove_file(fixture.file("one", "bbbb")).unwrap();
+    fixture.register(&engine);
+    assert_eq!(engine.upkeep(&fixture, skipped), Upkeep::Rebuild, "空间恢复后对已变更版本限速重建");
+}
+
+#[test]
+fn late_warming_failure_does_not_mark_a_foreground_success_as_skipped() {
+    let engine = Arc::new(SearchEngine::new(1024));
+    let mut fixture = Fixture::new();
+    fixture.write("one", "aaaa", &[message("needle")]);
+    let targets = fixture.register(&engine);
+    let meta = fixture.catalog(true).unwrap().sessions.remove(0);
+    let key = DocumentKey { scope: Scope::of(&fixture), session: (&meta).into() };
+    let version = SourceVersion::of(&meta).unwrap();
+
+    // 在后台读取返回错误之前，模拟前台已成功写入同一版本。
+    fixture.on_read = Some(Box::new({
+        let engine = engine.clone();
+        move || {
+            let mut reader = DocumentReader::new()?;
+            reader.index(&[message("needle")]);
+            lock(&engine.documents).insert(key.clone(), version.clone(), reader.pack()?);
+            Err("Simulated late read failure".into())
+        }
+    }));
+    engine.build(&fixture, &meta, &mut DocumentReader::new().unwrap(), &|| false);
+    assert_eq!(lock(&engine.documents).skipped(), 0);
+    assert_eq!(search(&engine, &fixture, &targets, "needle", 1).hits.len(), 1);
+    assert_eq!(fixture.reads(), 1, "前台写入的正文仍可复用");
+}
+
+#[test]
+fn warming_remembers_the_version_read_before_the_session_changed() {
+    let mut fixture = Fixture::new();
+    fixture.write("one", "aaaa", &[message("needle")]);
+    let engine = SearchEngine::new(1 << 20);
+    fixture.register(&engine);
+    let meta = fixture.catalog(true).unwrap().sessions.remove(0);
+    let mut reader = DocumentReader::new().unwrap();
+
+    engine.build(&fixture, &meta, &mut reader, &|| true);
+    assert_eq!(lock(&engine.documents).skipped(), 0, "被前台打断不算未能缓存");
+    assert_eq!(engine.upkeep(&fixture, &meta), Upkeep::Build);
+
+    let path = fixture.file("one", "aaaa");
+    fixture.on_read = Some(Box::new(move || {
+        fs::write(&path, format!("{}\n", message("needle appended while reading"))).unwrap();
+        Ok(())
+    }));
+    engine.build(&fixture, &meta, &mut reader, &|| false);
+    assert_eq!(lock(&engine.documents).bytes(), 0);
+    assert_eq!(engine.upkeep(&fixture, &meta), Upkeep::Rebuild, "按读取前的版本记录，停止写入后仍会重读");
+
+    fixture.on_read = None;
+    engine.build(&fixture, &meta, &mut reader, &|| false);
+    assert_eq!(engine.upkeep(&fixture, &meta), Upkeep::Nothing);
+    assert_eq!(lock(&engine.documents).skipped(), 0, "缓存成功后清除跳过记录");
 }
