@@ -75,6 +75,8 @@ export interface SessionMeta extends SessionRef {
   /** 在 Agent 允许删除时进一步限制单条会话；缺省沿用 Agent 的策略。 */
   canDelete?: boolean;
   statsPending?: boolean;
+  /** 消息记录损坏或无法查询，计数不可信。 */
+  statsUnknown?: boolean;
   /** 仅前端：统计仍在后台计算，消息数沿用同一会话上次确认的值；未知统计不会带此标记。 */
   statsRetained?: boolean;
   /** 本次应用运行中实际打开正文失败的诊断；摘要刷新不能视为正文恢复。 */

@@ -466,7 +466,8 @@ try {
     state.fixture.events.forEach((event, i) => { event.time = time - 60000 * i; });
     const meta = (sessionId, projectDir, cwd, title, archived = false) => ({ sessionId, projectDir, cwd, title, archived,
       hasTranscript: true, userCount: 1, realUserCount: 1, assistantCount: 0, assistantTextCount: 0, sizeBytes: 100 });
-    state.sessions.codex = [meta('codex-session', 'codex-source', '/fixture/codex-start', '关联的归档 Codex 会话', true)];
+    state.sessions.codex = [meta('codex-session', 'codex-source', '/fixture/codex-start', '关联的归档 Codex 会话', true),
+      { ...meta('empty-session', 'codex-empty', '/fixture/codex-empty', '空会话样例'), userCount: 0, realUserCount: 0 }];
     const workerRequest = state.fixture.events.find(event => event.request.subagentId === 'worker');
     state.sessions.claude = [
       meta('worker', 'wrong-a', '/fixture/unrelated-a', '同 ID 的子会话 A'),

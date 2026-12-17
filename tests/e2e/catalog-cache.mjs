@@ -17,7 +17,8 @@ try {
     const state = { rows: { qoder: [row("q1", "Qoder question", "mode-id")], codex: [row("c1", "Codex question")] },
       hold: {}, pending: [], calls: [], deleted: [], cancelled: [] };
     const catalog = (agent, empty) => {
-      const sessions = [...state.rows[agent], ...(empty ? [{ ...row("empty", "Empty session"), realUserCount: 0 }] : [])];
+      const sessions = [...state.rows[agent], ...(empty ? [{ ...row("empty", "Empty session"),
+        userCount: 0, assistantCount: 0, realUserCount: 0, assistantTextCount: 0 }] : [])];
       return structuredClone({ sessions, projects: sessions.length ? [{ dirName: "source-dir", displayPath: "/tmp/source", sessionCount: sessions.length, lastActivity: null }] : [], warnings: [] });
     };
     state.release = (agent, fail = false) => {
@@ -118,32 +119,17 @@ try {
   await assertProjectDetail("cached refresh retried");
   pass("refresh failure and retry retain the project, detail and cached list");
 
-  await page.getByLabel("空会话").check();
-  await page.waitForFunction(() => window.__CACHE_TEST__.pending.length === 1);
-  await assertProjectDetail("uncached empty-session filter pending");
-  assert.equal(await cards.count(), 2);
-  await page.evaluate(() => window.__CACHE_TEST__.release("qoder", true));
-  await waitLoaded();
-  await assertProjectDetail("uncached empty-session filter failed");
-  assert.equal(await cards.count(), 2);
-  await reload();
-  await page.waitForFunction(() => window.__CACHE_TEST__.pending.length === 1);
-  await assertProjectDetail("uncached empty-session filter retry pending");
-  await page.evaluate(() => window.__CACHE_TEST__.release("qoder"));
+  const showEmpty = page.getByRole("checkbox", { name: "空会话", exact: true });
+  const scans = () => page.evaluate(() => window.__CACHE_TEST__.calls.filter(call => call.command === "catalog").length);
+  const scansBeforeFilter = await scans();
+  await showEmpty.check();
   await page.waitForFunction(() => document.querySelectorAll(".session-card").length === 3);
-  await waitLoaded();
-  await assertProjectDetail("uncached empty-session filter loaded");
-  pass("first empty-session filter preserves project and detail during loading, failure and successful retry");
-
-  await page.getByLabel("空会话").uncheck();
-  await page.waitForFunction(() => window.__CACHE_TEST__.pending.length === 1);
-  await page.waitForFunction(() => document.querySelectorAll(".session-card").length === 2, undefined, { timeout: 750 });
-  await assertProjectDetail("cached filter switch pending");
-  assert.equal(await cards.count(), 2);
-  await page.evaluate(() => window.__CACHE_TEST__.release("qoder"));
-  await waitLoaded();
-  await assertProjectDetail("cached filter switch loaded");
-  pass("empty-session filters use separate snapshots and switch back without losing project or detail");
+  await assertProjectDetail("empty sessions shown");
+  await showEmpty.uncheck();
+  await page.waitForFunction(() => document.querySelectorAll(".session-card").length === 2);
+  await assertProjectDetail("empty sessions hidden");
+  assert.equal(await scans(), scansBeforeFilter);
+  pass("the empty-session filter switches the loaded catalog without another scan or losing project and detail");
 
   await cards.filter({ hasText: "New Qoder question" }).click();
   await page.locator(".detail-title").waitFor();
@@ -174,12 +160,12 @@ try {
   await page.evaluate(() => { window.__CACHE_TEST__.release("qoder"); window.__CACHE_TEST__.release("codex"); });
   await waitLoaded();
   assert.equal(await cards.count(), 1);
-  pass("card shortcuts act without opening the target, and deletion evicts both cached filters while preserving the open detail");
+  pass("card shortcuts act without opening the target, and deletion evicts the cached card while preserving the open detail");
 
   await project.click();
   await cards.filter({ hasText: "New Qoder question" }).click();
   await page.locator(".detail-title").waitFor();
-  await page.getByLabel("空会话").check();
+  await reload();
   await page.waitForFunction(() => window.__CACHE_TEST__.pending.some(p => p.agent === "qoder"));
   await codex();
   await page.waitForFunction(() => window.__CACHE_TEST__.pending.some(p => p.agent === "codex"));
@@ -209,11 +195,7 @@ try {
   assert.equal(await page.locator(".detail-actions").count(), 0);
   await page.evaluate(() => window.__CACHE_TEST__.release("qoder"));
   await waitLoaded();
-  await page.getByLabel("空会话").uncheck();
-  await page.waitForFunction(() => window.__CACHE_TEST__.pending.some(p => p.agent === "qoder"));
-  await page.evaluate(() => window.__CACHE_TEST__.release("qoder"));
-  await waitLoaded();
-  pass("uncached Agent loading, failure, retry and late responses never expose the previous Agent's cards or actions");
+  pass("Agent loading, failure, retry and late responses never expose the previous Agent's cards or actions");
 
   await project.click();
   await cards.filter({ hasText: "New Qoder question" }).click();
@@ -228,23 +210,9 @@ try {
   assert.equal(await cards.count(), 0);
   assert.equal(await project.count(), 0);
   assert.equal(await page.locator(".detail-actions").count(), 0);
-  pass("a confirmed empty catalog clears a vanished project and its detail instead of retaining stale actions");
-
-  await page.reload();
-  await cards.first().waitFor();
-  await project.click();
-  await cards.filter({ hasText: /^Qoder question/ }).click();
-  await page.locator(".detail-title").waitFor();
-  await page.evaluate(() => { window.__CACHE_TEST__.hold.qoder = true; });
-  await page.getByLabel("空会话").check();
-  await page.waitForFunction(() => window.__CACHE_TEST__.pending.length === 1);
-  await assertProjectDetail("first successful filter pending");
-  await page.evaluate(() => window.__CACHE_TEST__.release("qoder"));
-  await page.waitForFunction(() => document.querySelectorAll(".session-card").length === 2);
-  await waitLoaded();
-  await assertProjectDetail("first successful filter loaded");
+  await showEmpty.waitFor();
   assert.deepEqual(errors, []);
-  pass("first filter success also preserves project and detail in a fresh workspace; no browser runtime errors");
+  pass("a project left with only hidden empty sessions clears its selection and detail; no browser runtime errors");
   console.log(`PASS: ${checks} catalog cache checks (${engine})`);
 } catch (error) {
   console.error(error); process.exitCode = 1;

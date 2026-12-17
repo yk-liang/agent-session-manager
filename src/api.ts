@@ -83,16 +83,18 @@ export const refreshReferencePrices = () =>
 export const searchReferencePrices = (query: string, limit = 30) =>
   invoke<import("./usage/types").ReferenceSearchItem[]>("search_reference_prices", { query, limit });
 
+/** 目录始终包含空会话，是否显示由前端决定，切换时无需重新扫描。 */
 export async function catalog(
   agent: string,
-  filter: CatalogFilter,
+  includeArchived: boolean,
   generation: number,
   revision?: number,
   host: HostId = null,
 ) {
   const view = await invoke<Catalog | SourceCatalogs | null>("catalog", {
     agent,
-    ...filter,
+    includeEmpty: true,
+    includeArchived,
     generation,
     revision,
     groupEditions: agent === "qoder",
@@ -105,11 +107,11 @@ let catalogGeneration = Date.now();
 export const nextCatalogGeneration = () => ++catalogGeneration;
 export const refineCatalog = (
   agent: string,
-  filter: CatalogFilter,
+  includeArchived: boolean,
   generation: number,
   revision?: number,
   host: HostId = null,
-) => invoke<Catalog | null>("refine_catalog", { agent, ...filter, generation, revision, ...hostArg(host) });
+) => invoke<Catalog | null>("refine_catalog", { agent, includeEmpty: true, includeArchived, generation, revision, ...hostArg(host) });
 export const cancelCatalog = (host: HostId = null) =>
   invoke<void>("cancel_catalog", { generation: nextCatalogGeneration(), ...hostArg(host) });
 export const readToolPayload = (token: string, host: HostId = null) =>

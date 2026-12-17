@@ -96,7 +96,8 @@ try{
     window.__TAURI_INTERNALS__={transformCallback:cb=>cb,invoke:async(cmd,args={})=>{
       window.__LAYOUT_CALLS__.push({cmd,args});
       if(cmd==='list_agents')return[{id:'opencode',displayName:'OpenCode',installed:true,supportsFork:true,deletePolicy:'permanent'}];
-      if(cmd==='catalog')return{sessions:[detail.meta],projects:[{dirName:detail.meta.projectDir,displayPath:detail.meta.cwd,sessionCount:1,lastActivity:null}],warnings:[]};
+      const empty={...detail.meta,sessionId:'empty-fixture',title:null,subagent:undefined,codex:undefined,userCount:0,assistantCount:0,realUserCount:0,assistantTextCount:0};
+      if(cmd==='catalog')return{sessions:[detail.meta,empty],projects:[{dirName:detail.meta.projectDir,displayPath:detail.meta.cwd,sessionCount:2,lastActivity:null}],warnings:[]};
       if(cmd==='read_session')return detail;
       if(cmd==='read_tool_payload')return args.token.endsWith(':input')?{type:'tool_use',input:{command:'geometry-only fixture'}}:{type:'tool_result',content:'## 结果\n\n'+'输出正文\n'.repeat(25)};
       return null;

@@ -177,7 +177,7 @@ export default function App() {
   const { includeArchived } = catalogFilter;
   const onWatchError = useCallback(() => showToast("会话可能无法自动更新。切回应用可重试。", true), [showToast]);
   const catalogActive = page === "sessions" && !showingRemoteStatus;
-  const { cache: catalogCache, catalog, loading, refreshing, error: catalogError, refresh: refreshCatalog } = useSessionCatalog(
+  const { cache: catalogCache, fullCatalog, catalog, loading, refreshing, error: catalogError, refresh: refreshCatalog } = useSessionCatalog(
     activeHost, currentAgent, catalogFilter, catalogActive, sessionActionsBusy || batchMode || !hostConnected, onWatchError, connectionId,
   );
   const sessionCounts = useSessionCounts(activeHost, sessionOptions, filter, catalogCache, selectedAgent, catalogFilter);
@@ -259,6 +259,10 @@ export default function App() {
 
   const { groups: sidebarGroups, byGroup, hints: groupHints, projectlessKeys: hiddenPathKeys, tree, mixedQoder } = catalogGroups(catalog);
   const scopedSessions = selectedProject === null ? catalog.sessions : byGroup.get(selectedProject) ?? NO_SESSIONS;
+  // 隐藏空会话后目录不变，说明整个范围都没有空会话，无需再按项目分组查找。
+  const showEmptyFilter = useMemo(() => catalogFilter.includeEmpty || catalog !== fullCatalog
+    && (selectedProject === null || !!catalogGroups(fullCatalog).byGroup.get(selectedProject)?.some(isEmptySession)),
+  [catalogFilter.includeEmpty, catalog, fullCatalog, selectedProject]);
   useEffect(() => {
     if (page !== "sessions" || loading || sessionActionsBusy || selectedProject === null || sidebarGroups.some((group) => group.dirName === selectedProject)) return;
     closeSessionDetail();
@@ -295,9 +299,9 @@ export default function App() {
 
   const selectedDetail = useMemo(() => {
     if (page !== "sessions" || !detail || !selectedAgent) return detail;
-    const meta = catalogCache.withCurrentMetadata(selectedAgent, catalogFilter, detail.meta);
+    const meta = catalogCache.withCurrentMetadata(selectedAgent, includeArchived, detail.meta);
     return meta === detail.meta ? detail : { ...detail, meta };
-  }, [catalog, catalogCache, catalogFilter, detail, selectedAgent, page]);
+  }, [fullCatalog, catalogCache, includeArchived, detail, selectedAgent, page]);
 
   const selectedSessionKey = detail ? sessionKey(detail.meta) : readRequest ? sessionKey(readRequest.session) : null;
   const hidingSessionKey = !query && selectedSessionKey && scopeKeys.has(selectedSessionKey)
@@ -418,9 +422,8 @@ export default function App() {
     if (!agent || page !== "usage" || sessionActionsBusy || mutationRunning.current) return;
 
     try {
-      const scope = catalogFilterFor({ includeEmpty: true, includeArchived: true }, agent.supportsArchivedSessions);
       const view = sessionAgentId(agent.id);
-      const source = await catalogCache.load(view, scope, api.nextCatalogGeneration());
+      const source = await catalogCache.load(view, !!agent.supportsArchivedSessions, api.nextCatalogGeneration());
       if (signal.aborted) return;
       const session = findRequestSession(source, event);
       if (!session) {
@@ -429,7 +432,7 @@ export default function App() {
       }
       selectSessionScope(null);
       setSearch("");
-      setRequestReveal({ includeEmpty: !session.statsPending && isEmptySession(session), includeArchived: !!session.archived });
+      setRequestReveal({ includeEmpty: isEmptySession(session), includeArchived: !!session.archived });
       if (agent.id !== selectedAgent) setExpandedSessions(new Set());
       if (session.subagent) setRevealKey(sessionKey(session));
       setPreferredAgents(current => ({ ...current, local: agent.id }));
@@ -666,6 +669,7 @@ export default function App() {
           onSearch={changeSearch}
           onSelect={session => openSession(session, batchMode)}
           filter={catalogFilter}
+          showEmptyFilter={showEmptyFilter}
           onFilterChange={changeFilter}
           batchMode={batchMode}
           agent={currentAgent}

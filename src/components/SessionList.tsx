@@ -31,6 +31,7 @@ interface Props {
   onSearch: (s: string) => void;
   onSelect: (s: SessionMeta) => void;
   filter: CatalogFilter;
+  showEmptyFilter: boolean;
   onFilterChange: (filter: CatalogFilter) => void;
   batchMode: boolean;
   agent?: AgentInfo;
@@ -76,6 +77,7 @@ export default function SessionList({
   onSearch,
   onSelect,
   filter,
+  showEmptyFilter,
   onFilterChange,
   batchMode,
   agent,
@@ -163,8 +165,10 @@ export default function SessionList({
         {warnings.length > 0 && <ReadDiagnostics title="部分会话无法读取" errors={warnings} retry={onRetryLoad} busy={disabled || busy} />}
         <div className="session-list-options">
           <div className="session-list-filters">
-            <CheckboxField label="空会话" checked={filter.includeEmpty} disabled={disabled}
-              onChange={includeEmpty => onFilterChange({ ...filter, includeEmpty })} />
+            {showEmptyFilter && (
+              <CheckboxField label="空会话" checked={filter.includeEmpty} disabled={disabled}
+                onChange={includeEmpty => onFilterChange({ ...filter, includeEmpty })} />
+            )}
             {agent?.supportsArchivedSessions && (
               <CheckboxField label="已归档" checked={filter.includeArchived} disabled={disabled}
                 onChange={includeArchived => onFilterChange({ ...filter, includeArchived })} />
@@ -217,8 +221,8 @@ export default function SessionList({
           {items.map(item => {
             const { session: s, key, depth, childCount, guides } = rows[item.index];
             const rowAgent = s.sourceId === QODER_CN ? cnAgent : agent;
-            const statsKnown = !s.statsPending || s.statsRetained;
-            const isEmpty = statsKnown && isEmptySession(s);
+            const statsKnown = !s.statsUnknown && (!s.statsPending || s.statsRetained);
+            const isEmpty = isEmptySession(s);
             const hit = searchHits.get(key);
             const title = s.title || "无标题";
             const forkLabel = sessionForkLabel(s);

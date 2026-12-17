@@ -68,6 +68,7 @@ pub(super) fn parse(path: &Path, project_dir: &str, collect_events: bool, parent
         has_transcript: true,
         archived: false,
         stats_pending: false,
+        stats_unknown: false,
         can_delete: None,
         source_files: vec![path.to_path_buf()],
     };

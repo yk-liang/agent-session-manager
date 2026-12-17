@@ -249,13 +249,16 @@ fn load_index(root: &Path, warnings: &mut Vec<String>) -> Index {
     })
 }
 
+/// 同一会话的多份副本中，有内容的优先于空副本，避免隐藏空会话时连带隐藏已有对话。
 fn prefer(next: &SessionMeta, old: &SessionMeta) -> bool {
     (
+        !next.is_empty(),
         super::timestamp(next.last_ts.as_deref()),
         next.user_count,
         next.assistant_count,
         next.entrypoint.as_deref() == Some("cli"),
     ) > (
+        !old.is_empty(),
         super::timestamp(old.last_ts.as_deref()),
         old.user_count,
         old.assistant_count,

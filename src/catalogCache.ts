@@ -7,13 +7,8 @@ export function catalogFilterFor({ includeEmpty, includeArchived }: CatalogFilte
   return { includeEmpty, includeArchived: includeArchived && supportsArchivedSessions };
 }
 
-type CatalogLoader = (agent: string, filter: CatalogFilter, generation: number, revision?: number) => Promise<Catalog | null>;
-const scopeKey = (agent: string, { includeEmpty, includeArchived }: CatalogFilter) =>
-  JSON.stringify([agent, includeEmpty, includeArchived]);
-
-const matchesFilter = (session: SessionMeta, filter: CatalogFilter) =>
-  (filter.includeArchived || !session.archived)
-  && (filter.includeEmpty || !isEmptySession(session) || session.statsPending);
+type CatalogLoader = (agent: string, includeArchived: boolean, generation: number, revision?: number) => Promise<Catalog | null>;
+const scopeKey = (agent: string, includeArchived: boolean) => JSON.stringify([agent, includeArchived]);
 
 function withSessions(catalog: Catalog, sessions: SessionMeta[], previous?: Catalog): Catalog {
   const paths = new Map(previous?.projects.map(project => [sourceProjectKey(project.dirName, project.sourceId), project.displayPath]));
@@ -40,13 +35,26 @@ function withSessions(catalog: Catalog, sessions: SessionMeta[], previous?: Cata
   return { ...catalog, projects, sessions };
 }
 
+const nonEmptyCatalogs = new WeakMap<Catalog, Catalog>();
+
+export function withoutEmptySessions(catalog: Catalog): Catalog {
+  let view = nonEmptyCatalogs.get(catalog);
+  if (!view) {
+    const sessions = catalog.sessions.filter(session => !isEmptySession(session));
+    view = sessions.length === catalog.sessions.length ? catalog : withSessions(catalog, sessions);
+    nonEmptyCatalogs.set(catalog, view);
+  }
+  return view;
+}
+
+/** 快照始终包含空会话，counts 和 countRequests 以 includeEmpty 为键。 */
 interface CatalogScope {
   agent: string;
-  filter: CatalogFilter;
+  includeArchived: boolean;
   sequence: number;
   snapshot?: Catalog;
-  count?: number | null;
-  countRequest?: Promise<void>;
+  counts: Map<boolean, number | null>;
+  countRequests: Map<boolean, Promise<void>>;
   pending?: { generation: number; request: Promise<Catalog> };
 }
 
@@ -61,45 +69,44 @@ export class AgentCatalogCache {
     this.loader = loader;
   }
 
-  private scope(agent: string, filter: CatalogFilter) {
-    const key = scopeKey(agent, filter);
+  private scope(agent: string, includeArchived: boolean) {
+    const key = scopeKey(agent, includeArchived);
     let scope = this.scopes.get(key);
     if (!scope) {
-      scope = { agent, filter, sequence: 0 };
+      scope = { agent, includeArchived, sequence: 0, counts: new Map(), countRequests: new Map() };
       this.scopes.set(key, scope);
     }
     return scope;
   }
 
-  peek(agent: string, filter: CatalogFilter) {
-    return this.scopes.get(scopeKey(agent, filter))?.snapshot;
+  peek(agent: string, includeArchived: boolean) {
+    return this.scopes.get(scopeKey(agent, includeArchived))?.snapshot;
   }
 
-  count(agent: string, filter: CatalogFilter) {
-    return this.scopes.get(scopeKey(agent, filter))?.count;
+  count(agent: string, { includeEmpty, includeArchived }: CatalogFilter) {
+    return this.scopes.get(scopeKey(agent, includeArchived))?.counts.get(includeEmpty);
   }
 
   countVersion = () => this.countRevision;
 
-  refreshCount(agent: string, filter: CatalogFilter, load: () => Promise<number | null>): Promise<void> {
-    const scope = this.scope(agent, filter);
-    if (scope.countRequest) return scope.countRequest;
+  refreshCount(agent: string, { includeEmpty, includeArchived }: CatalogFilter, load: () => Promise<number | null>): Promise<void> {
+    const scope = this.scope(agent, includeArchived);
+    const current = scope.countRequests.get(includeEmpty);
+    if (current) return current;
     const { sequence, snapshot } = scope;
     const request = load().catch(() => null).then(count => {
       if (scope.sequence !== sequence || scope.snapshot !== snapshot) return;
-      if (this.setCount(scope, count)) this.notify();
+      if (this.setCount(scope, includeEmpty, count)) this.notify();
     }).finally(() => {
-      if (scope.countRequest === request) scope.countRequest = undefined;
+      if (scope.countRequests.get(includeEmpty) === request) scope.countRequests.delete(includeEmpty);
     });
-    scope.countRequest = request;
+    scope.countRequests.set(includeEmpty, request);
     return request;
   }
 
-  visible(agent: string, filter: CatalogFilter) {
-    return this.peek(agent, filter)
-      ?? (filter.includeEmpty ? this.peek(agent, { ...filter, includeEmpty: false }) : undefined)
-      ?? (filter.includeArchived ? this.peek(agent, { ...filter, includeArchived: false }) : undefined)
-      ?? (filter.includeEmpty && filter.includeArchived ? this.peek(agent, DEFAULT_CATALOG_FILTER) : undefined);
+  /** 已归档范围尚未载入时，先沿用未归档的快照。 */
+  latest(agent: string, includeArchived: boolean) {
+    return this.peek(agent, includeArchived) ?? (includeArchived ? this.peek(agent, false) : undefined);
   }
 
   subscribe = (listener: () => void) => {
@@ -107,9 +114,9 @@ export class AgentCatalogCache {
     return () => { this.listeners.delete(listener); };
   };
 
-  private setCount(scope: CatalogScope, count: number | null) {
-    if (scope.count === count) return false;
-    scope.count = count;
+  private setCount(scope: CatalogScope, includeEmpty: boolean, count: number | null) {
+    if (scope.counts.get(includeEmpty) === count) return false;
+    scope.counts.set(includeEmpty, count);
     this.countRevision++;
     return true;
   }
@@ -119,8 +126,13 @@ export class AgentCatalogCache {
   }
 
   private publish(scope: CatalogScope, catalog: Catalog, updateCount = true) {
-    const countChanged = updateCount && !catalog.sessions.some(session => session.statsPending)
-      && this.setCount(scope, catalog.warnings.length ? null : catalog.sessions.length);
+    let countChanged = false;
+    if (updateCount && !catalog.sessions.some(session => session.statsPending)) {
+      const complete = !catalog.warnings.length;
+      const allChanged = this.setCount(scope, true, complete ? catalog.sessions.length : null);
+      const nonEmptyChanged = this.setCount(scope, false, complete ? withoutEmptySessions(catalog).sessions.length : null);
+      countChanged = allChanged || nonEmptyChanged;
+    }
     if (scope.snapshot !== catalog) {
       scope.snapshot = catalog;
       this.notify();
@@ -128,8 +140,8 @@ export class AgentCatalogCache {
     return catalog;
   }
 
-  withCurrentMetadata(agent: string, filter: CatalogFilter, meta: SessionMeta): SessionMeta {
-    const snapshot = this.visible(agent, filter);
+  withCurrentMetadata(agent: string, includeArchived: boolean, meta: SessionMeta): SessionMeta {
+    const snapshot = this.latest(agent, includeArchived);
     const key = sessionKey(meta);
     const latest = snapshot?.sessions.find(session => sessionKey(session) === key);
     if (!latest) return meta;
@@ -149,7 +161,7 @@ export class AgentCatalogCache {
    */
   private retainKnownStats(scope: CatalogScope, catalog: Catalog): Catalog {
     if (!catalog.sessions.some(session => session.statsPending)) return catalog;
-    const previous = this.visible(scope.agent, scope.filter);
+    const previous = this.latest(scope.agent, scope.includeArchived);
     if (!previous?.sessions.length) return catalog;
     const known = new Map<string, SessionMeta>();
     for (const session of previous.sessions) {
@@ -175,14 +187,14 @@ export class AgentCatalogCache {
     return changed ? { ...catalog, sessions } : catalog;
   }
 
-  private decorate({ agent, filter, snapshot }: CatalogScope, catalog: Catalog): Catalog {
+  private decorate({ agent, includeArchived, snapshot }: CatalogScope, catalog: Catalog): Catalog {
     const failures = this.readFailures.get(agent);
     const sessionKeys = catalog.warnings.length && failures?.size ? new Set(catalog.sessions.map(sessionKey)) : null;
     const restored: SessionMeta[] = [];
     // 扫描也失败时保留已知失败会话的摘要，不能让正文打不开的卡片随刷新消失。
     if (sessionKeys) {
       for (const failed of failures?.values() ?? []) {
-        if (matchesFilter(failed, filter) && !sessionKeys.has(sessionKey(failed))) {
+        if ((includeArchived || !failed.archived) && !sessionKeys.has(sessionKey(failed))) {
           restored.push(failed);
           sessionKeys.add(sessionKey(failed));
         }
@@ -210,11 +222,11 @@ export class AgentCatalogCache {
     }
   }
 
-  load(agent: string, filter: CatalogFilter, generation: number): Promise<Catalog> {
-    const scope = this.scope(agent, filter);
+  load(agent: string, includeArchived: boolean, generation: number): Promise<Catalog> {
+    const scope = this.scope(agent, includeArchived);
     if (scope.pending && scope.pending.generation === generation) return scope.pending.request;
     const sequence = ++scope.sequence;
-    const request = this.loader(agent, filter, generation, scope.snapshot?.revision).then(catalog => {
+    const request = this.loader(agent, includeArchived, generation, scope.snapshot?.revision).then(catalog => {
       if (catalog && sequence === scope.sequence) return this.publish(scope, this.settle(scope, catalog));
       return scope.snapshot ?? EMPTY_CATALOG;
     }).finally(() => {
@@ -224,8 +236,8 @@ export class AgentCatalogCache {
     return request;
   }
 
-  async refine(agent: string, filter: CatalogFilter, load: (revision?: number) => Promise<Catalog | null>) {
-    const scope = this.scope(agent, filter);
+  async refine(agent: string, includeArchived: boolean, load: (revision?: number) => Promise<Catalog | null>) {
+    const scope = this.scope(agent, includeArchived);
     const sequence = scope.sequence;
     const catalog = await load(scope.snapshot?.revision);
     if (catalog && sequence === scope.sequence) return this.publish(scope, this.settle(scope, catalog));
@@ -257,19 +269,18 @@ export class AgentCatalogCache {
       const failed = failures?.get(key);
       if (failed) failures?.set(key, { ...failed, archived });
     }
-    this.updateSnapshots(agent, (catalog, filter) => {
+    this.updateSnapshots(agent, (catalog, includeArchived) => {
       const present = new Set<string>();
       const sessions = catalog.sessions.flatMap(row => {
         const key = sessionKey(row);
         const change = byKey.get(key);
         if (!change) return [row];
         present.add(key);
-        const updated = { ...row, archived: change.archived };
-        return matchesFilter(updated, filter) ? [updated] : [];
+        return includeArchived || !change.archived ? [{ ...row, archived: change.archived }] : [];
       });
       for (const [key, { archived, meta }] of byKey) {
         const row = !present.has(key) ? known.get(key) ?? meta : undefined;
-        if (row && matchesFilter({ ...row, archived }, filter)) sessions.push({ ...row, archived });
+        if (row && (includeArchived || !archived)) sessions.push({ ...row, archived });
       }
       if (sessions.length === catalog.sessions.length && sessions.every((row, index) => row === catalog.sessions[index])) {
         return catalog;
@@ -280,14 +291,14 @@ export class AgentCatalogCache {
     });
   }
 
-  private updateSnapshots(agent: string, update: (catalog: Catalog, filter: CatalogFilter) => Catalog) {
+  private updateSnapshots(agent: string, update: (catalog: Catalog, includeArchived: boolean) => Catalog) {
     for (const scope of this.scopes.values()) {
       if (scope.agent !== agent) continue;
       scope.sequence++;
       scope.pending = undefined;
-      scope.countRequest = undefined;
+      scope.countRequests.clear();
       if (!scope.snapshot) continue;
-      const updated = update(scope.snapshot, scope.filter);
+      const updated = update(scope.snapshot, scope.includeArchived);
       if (updated !== scope.snapshot) this.publish(scope, { ...updated, revision: undefined });
     }
   }

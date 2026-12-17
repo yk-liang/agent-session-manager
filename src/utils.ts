@@ -39,7 +39,9 @@ export function sessionForkParentId(session: SessionMeta): string | undefined {
   return session.fork?.parentId ?? session.codex?.forkedFromId;
 }
 
+/** 统计未完成或计数不可信时不能判空。 */
 export function isEmptySession(session: SessionMeta) {
+  if (session.statsPending || session.statsUnknown) return false;
   const thread = session.codex;
   return thread && (!thread.canResume || ["exec", "mcp", "appServer"].includes(thread.source ?? "")) && thread.empty !== undefined
     ? thread.empty : session.realUserCount === 0 && (!session.subagent || session.assistantCount === 0);

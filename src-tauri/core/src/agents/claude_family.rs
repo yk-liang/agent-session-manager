@@ -139,6 +139,7 @@ fn parse_meta_with(
         has_transcript: true,
         archived: false,
         stats_pending: false,
+        stats_unknown: false,
         can_delete: None,
         source_files: vec![path.to_path_buf()],
     };
@@ -405,6 +406,7 @@ fn sessions_in_dir(
                     has_transcript: false,
                     archived: false,
                     stats_pending: false,
+                    stats_unknown: false,
                     can_delete: None,
                     source_files: Vec::new(),
                 });
@@ -493,6 +495,7 @@ pub fn read_session(
                     has_transcript: false,
                     archived: false,
                     stats_pending: false,
+                    stats_unknown: false,
                     can_delete: None,
                     source_files: Vec::new(),
                 },

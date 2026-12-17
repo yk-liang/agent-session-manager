@@ -552,10 +552,13 @@ const batchSessions = [
   { sessionId: "keep", projectDir: "project-b", title: "保留的会话" },
 ].map((s) => ({ ...SESSION_DETAIL.meta, ...s, cwd: `/tmp/${s.projectDir}`, realUserCount: 1, assistantTextCount: 1 }));
 await page.evaluate((sessions) => {
+  const empty = { ...sessions[3], sessionId: "empty", title: "没有消息",
+    userCount: 0, assistantCount: 0, realUserCount: 0, assistantTextCount: 0 };
+  const rows = [...sessions, empty];
   const projects = ["project-a", "project-b"].map((dirName) => ({
-    dirName, displayPath: `/tmp/${dirName}`, sessionCount: 2, lastActivity: null,
+    dirName, displayPath: `/tmp/${dirName}`, sessionCount: rows.filter((s) => s.projectDir === dirName).length, lastActivity: null,
   }));
-  window.__CATALOG_BY_AGENT__.qoder = { projects, sessions, warnings: [] };
+  window.__CATALOG_BY_AGENT__.qoder = { projects, sessions: rows, warnings: [] };
 }, batchSessions);
 await page.getByRole("button", { name: "会话", exact: true }).click();
 await chooseAgent(page, { label: "Qoder" });

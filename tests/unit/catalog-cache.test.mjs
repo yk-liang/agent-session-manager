@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AgentCatalogCache, DEFAULT_CATALOG_FILTER as active } from "../../src/catalogCache.ts";
+import { AgentCatalogCache, DEFAULT_CATALOG_FILTER, withoutEmptySessions } from "../../src/catalogCache.ts";
 
 const generation = 1;
-const allActive = { ...active, includeEmpty: true };
-const withArchived = { ...active, includeArchived: true };
+const active = false;
+const withArchived = true;
 
 const deferred = () => {
   let resolve, reject;
@@ -60,6 +60,16 @@ test("a header-only preview keeps the last confirmed card details until backgrou
   await cache.refine("codex", active, async () => catalog({ ...settled, title: "Renamed on desktop", realUserCount: 0, assistantTextCount: 0 }));
   live = cache.peek("codex", active).sessions[0];
   assert.deepEqual([live.realUserCount, live.statsPending, live.statsRetained], [0, undefined, undefined], "accurate zero replaces the retained count");
+  const shown = () => withoutEmptySessions(cache.peek("codex", active));
+  assert.deepEqual([shown().sessions.length, shown().projects.length], [0, 0]);
+  assert.deepEqual([false, true].map(includeEmpty => cache.count("codex", { ...DEFAULT_CATALOG_FILTER, includeEmpty })), [0, 1]);
+
+  rows = [preview(settled)];
+  await cache.load("codex", active, generation);
+  assert.equal(cache.peek("codex", active).sessions[0].statsRetained, true);
+  assert.equal(shown().sessions.length, 1, "a retained zero does not prove that a changed session is still empty");
+  await cache.refine("codex", active, async () => catalog({ ...settled, realUserCount: 0, statsUnknown: true }));
+  assert.equal(shown().sessions.length, 1, "unreadable counts are not empty");
 
   rows = [];
   await cache.load("codex", active, generation);
@@ -75,18 +85,18 @@ test("cached metadata never clears a body read failure; only a successful body r
   const row = {...meta("same", "mode-id"), realUserCount:1};
   const refresh = deferred(); let pending = false;
   const cache = new AgentCatalogCache(async () => pending ? refresh.promise : catalog(row));
-  for (const agent of ["qoder", "claude"]) for (const filter of [active, allActive]) await cache.load(agent, filter, generation);
+  for (const agent of ["qoder", "claude"]) for (const scope of [active, withArchived]) await cache.load(agent, scope, generation);
   pending = true;
   const load = cache.load("qoder", active, generation);
   cache.setReadError("qoder", row, "stage: open\nos_code: 24");
   refresh.resolve(catalog(row)); await load;
-  for (const filter of [active, allActive]) assert.match(cache.peek("qoder", filter).sessions[0].readError, /os_code: 24/);
+  for (const scope of [active, withArchived]) assert.match(cache.peek("qoder", scope).sessions[0].readError, /os_code: 24/);
   assert.equal(cache.peek("claude", active).sessions[0].readError, undefined);
   await cache.refine("qoder", active, async () => ({...catalog(), warnings:["Directory cannot be read"]}));
   assert.equal(cache.peek("qoder", active).sessions[0].sessionId, "same");
   assert.equal(cache.peek("qoder", active).projects[0].displayPath, "/tmp/real");
   cache.setReadError("qoder", row, null);
-  for (const filter of [active, allActive]) assert.equal(cache.peek("qoder", filter).sessions[0].readError, undefined);
+  for (const scope of [active, withArchived]) assert.equal(cache.peek("qoder", scope).sessions[0].readError, undefined);
   cache.setReadError("qoder", row, "failed again");
   cache.remove("qoder", [row]);
   await cache.refine("qoder", active, async () => ({...catalog(), warnings:["Directory unavailable"]}));
@@ -96,7 +106,7 @@ test("cached metadata never clears a body read failure; only a successful body r
 test("a coalesced refresh retains the matching snapshot when its revision is unchanged", async () => {
   let calls = 0;
   const held = deferred();
-  const cache = new AgentCatalogCache(async (agent, filter, requestGeneration, revision) => {
+  const cache = new AgentCatalogCache(async (agent, includeArchived, requestGeneration, revision) => {
     if (++calls === 1) return { ...catalog(meta(agent)), revision: 7 };
     assert.equal(revision, 7);
     return held.promise;
@@ -108,7 +118,7 @@ test("a coalesced refresh retains the matching snapshot when its revision is unc
   assert.equal(cache.load("codex", active, generation), refresh);
   assert.equal(cache.peek("codex", active), snapshot);
   assert.equal(cache.peek("claude", active), undefined);
-  assert.equal(cache.peek("codex", allActive), undefined);
+  assert.equal(cache.peek("codex", withArchived), undefined);
   held.resolve(null);
   assert.equal(await refresh, snapshot);
   assert.equal(cache.peek("codex", active), snapshot);
@@ -136,8 +146,8 @@ test("late scans cannot revive deleted sessions or touch another Agent", async (
   let hold = false;
   const row = meta("same", "mode-id");
   const cache = new AgentCatalogCache(async () => hold ? scan.promise : catalog(row));
-  for (const agent of ["qoder", "claude"]) for (const filter of [active, allActive]) await cache.load(agent, filter, generation);
-  const refreshCount = () => cache.refreshCount("qoder", active, () => count.promise);
+  for (const agent of ["qoder", "claude"]) for (const scope of [active, withArchived]) await cache.load(agent, scope, generation);
+  const refreshCount = () => cache.refreshCount("qoder", DEFAULT_CATALOG_FILTER, () => count.promise);
   const staleCount = refreshCount();
   assert.equal(refreshCount(), staleCount);
   hold = true;
@@ -147,15 +157,15 @@ test("late scans cannot revive deleted sessions or touch another Agent", async (
   count.resolve(1);
   await Promise.all([stale, staleCount]);
   assert.equal(cache.peek("qoder", active).sessions.length, 0);
-  assert.equal(cache.peek("qoder", allActive).projects.length, 0);
+  assert.equal(cache.peek("qoder", withArchived).projects.length, 0);
   assert.equal(cache.peek("claude", active).sessions.length, 1);
-  assert.equal(cache.count("qoder", active), 0);
+  assert.equal(cache.count("qoder", DEFAULT_CATALOG_FILTER), 0);
 });
 
 test("background statistics cannot replace a newer refresh or revive deleted sessions", async () => {
   let row = { ...meta("first"), realUserCount: 1 };
-  const cache = new AgentCatalogCache(async (_agent, filter) =>
-    row.archived && !filter.includeArchived ? catalog() : catalog(row));
+  const cache = new AgentCatalogCache(async (_agent, includeArchived) =>
+    row.archived && !includeArchived ? catalog() : catalog(row));
   await cache.load("codex", active, generation);
   const old = deferred(); const refine = cache.refine("codex", active, () => old.promise);
   row = { ...row, sessionId: "new" };

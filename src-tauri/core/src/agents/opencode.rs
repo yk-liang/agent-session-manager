@@ -545,34 +545,25 @@ fn scan_catalog_at(path: &Path, filter: CatalogFilter, cancelled: &dyn Fn() -> b
         // 降级/失败时已有条目也可能只是部分计数（如 role 类型异常的
         // 分组行读取失败，user 计数丢失只剩 assistant），
         // 不能仅凭存在就信任，一律逐会话重查。
-        // 分支只决定计数值与是否绕过空会话过滤，元数据构造与入列统一收口
-        let (cnt, bypass_empty_filter) = if counts_complete {
-            (counts.get(&row.id).copied().unwrap_or((0, 0)), false)
+        // 分支只决定计数值，元数据构造与入列统一收口
+        let cnt = if counts_complete {
+            Some(counts.get(&row.id).copied().unwrap_or((0, 0)))
         } else {
-            match session_message_counts(conn, &row.id) {
-                Some(c) => (c, false),
-                None => {
-                    // 计数未知：保底展示 + 告警（区分损坏记录/查询失败），
-                    // 绝不能把未知当空会话过滤（未知 ≠ 空）
-                    let reason = match corrupt.as_ref().and_then(|c| c.get(&row.id)) {
-                        Some(n) => format!("有 {n} 条消息记录不是合法 JSON"),
-                        None => "无法查询消息数或字段类型异常".to_string(),
-                    };
-                    warnings.push(format!(
-                        "会话 {} {reason}，已按可见处理，计数可能不准",
-                        row.id
-                    ));
-                    ((0, 0), true)
-                }
-            }
+            session_message_counts(conn, &row.id)
         };
-        let meta = build_meta(
-            conn,
-            row,
-            cnt,
-            filter.include_empty || bypass_empty_filter,
-            &mut warnings,
-        );
+        if cnt.is_none() {
+            // 计数未知：保底展示 + 告警（区分损坏记录/查询失败），
+            // 绝不能把未知当空会话过滤（未知 ≠ 空）
+            let reason = match corrupt.as_ref().and_then(|c| c.get(&row.id)) {
+                Some(n) => format!("有 {n} 条消息记录不是合法 JSON"),
+                None => "无法查询消息数或字段类型异常".to_string(),
+            };
+            warnings.push(format!(
+                "会话 {} {reason}，已按可见处理，计数可能不准",
+                row.id
+            ));
+        }
+        let meta = build_meta(conn, row, cnt, filter.include_empty, &mut warnings);
         let Some(mut meta) = meta else { continue };
         meta.subagent = lineage.subagent(&row.id);
         if let Some(message) = message_metadata.remove(&row.id) {
@@ -632,10 +623,10 @@ fn read_session_mode_at(
     let snapshot = db.unchecked_transaction().map_err(|e| e.to_string())?;
     let conn = &snapshot;
     let (row, mut warnings) = session_row(conn, session_id)?;
-    let counts = session_message_counts(conn, &row.id).unwrap_or_else(|| {
+    let counts = session_message_counts(conn, &row.id);
+    if counts.is_none() {
         warnings.push("OpenCode 消息计数不完整，当前显示可读取内容".into());
-        (0, 0)
-    });
+    }
     let mut meta =
         build_meta(conn, &row, counts, true, &mut warnings).ok_or("未找到该 OpenCode 会话")?;
     // 关系以目录扫描为准；这里只补全打开详情时的子会话标记，会话表的读取告警已在目录中提示。
@@ -794,18 +785,19 @@ fn has_assistant_activity(conn: &Connection, session_id: &str) -> rusqlite::Resu
 fn build_meta(
     conn: &Connection,
     row: &SessionRow,
-    counts: (u32, u32),
+    counts: Option<(u32, u32)>,
     include_empty: bool,
     warnings: &mut Vec<String>,
 ) -> Option<SessionMeta> {
-    let (real_user, assistant_text) = counts;
+    let stats_unknown = counts.is_none();
+    let (real_user, assistant_text) = counts.unwrap_or_default();
     // 子会话的任务由父会话下发，只有工具调用等助手活动时也不算空会话。
     let assistant_activity = row.parent_id.is_some() && real_user == 0 && assistant_text == 0
         && has_assistant_activity(conn, &row.id).unwrap_or_else(|error| {
             warnings.push(format!("OpenCode 子会话 {} 的活动无法读取：{error}", row.id));
             false
         });
-    if !include_empty && real_user == 0 && (row.parent_id.is_none() || assistant_text == 0 && !assistant_activity) {
+    if !include_empty && !stats_unknown && real_user == 0 && (row.parent_id.is_none() || assistant_text == 0 && !assistant_activity) {
         return None;
     }
     let mut title = row.title.clone().filter(|t| !is_placeholder_title(t));
@@ -835,6 +827,7 @@ fn build_meta(
         has_transcript: true,
         archived: row.archived,
         stats_pending: false,
+        stats_unknown,
         can_delete: None,
         source_files: Vec::new(),
     })
@@ -1308,7 +1301,7 @@ mod tests {
         assert!(title_warnings.is_empty(), "正常数据不应产生告警");
 
         let mut warnings = Vec::new();
-        let meta = build_meta(&conn, row, (u, a), false, &mut warnings).unwrap();
+        let meta = build_meta(&conn, row, Some((u, a)), false, &mut warnings).unwrap();
         // 占位标题被替换为首条用户消息
         assert_eq!(meta.title.as_deref(), Some("OpenCode 第一条消息"));
         assert_eq!(meta.project_dir, "-tmp-oc");

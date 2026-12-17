@@ -18,7 +18,8 @@ try {
     const mainShell = meta("abcd", "same-dir", main);
     const otherShell = { ...meta("dcba", "other-dir", other), hasTranscript: false };
     const keptShell = { ...meta("0123", "same-dir", main), hasTranscript: false };
-    const rows = [mainShell, otherShell, meta("eeee", "same-dir", main, "保留正常会话"), meta("ffff", "other-dir", other, "另一个项目"), keptShell];
+    const rows = [mainShell, otherShell, meta("eeee", "same-dir", main, "保留正常会话"), meta("ffff", "other-dir", other, "另一个项目"), keptShell,
+      meta("9999", "clean-dir", "/Users/demo/work/clean", "没有空会话的项目")];
     const catalog = sessions => {
       const projects = new Map();
       for (const { projectDir, cwd } of sessions) {
@@ -73,12 +74,18 @@ try {
   const batch = page.getByRole("button", { name: "批量管理", exact: true });
   await page.getByText("保留正常会话", { exact: true }).waitFor();
   assert.ok((await clean.boundingBox()).x < (await batch.boundingBox()).x);
-  assert.equal(await page.getByRole("checkbox", { name: "空会话", exact: true }).isChecked(), false);
+  const showEmpty = page.getByRole("checkbox", { name: "空会话", exact: true });
+  assert.equal(await showEmpty.isChecked(), false);
 
   await page.getByRole("searchbox").fill("保留");
   assert.equal(await clean.isDisabled(), true);
+  assert.equal(await showEmpty.isVisible(), true);
   await page.getByRole("searchbox").fill("");
+  await page.locator(".sidebar-project-list .project-item").filter({ hasText: "~/work/clean" }).click();
+  await showEmpty.waitFor({ state: "detached" });
+  assert.equal(await clean.isVisible(), true);
   await page.locator(".sidebar-project-list .project-item").filter({ hasText: "~/work/main" }).click();
+  await showEmpty.waitFor();
   await clean.click();
   const preview = page.getByRole("dialog", { name: "清理空会话" });
   await preview.getByText("2 个空会话", { exact: true }).waitFor();
@@ -143,10 +150,15 @@ try {
   await preview.getByText("1 个未列入清理。", { exact: true }).waitFor();
   await preview.locator(".modal-actions").getByRole("button", { name: "关闭", exact: true }).click();
 
+  await showEmpty.check();
   await chooseAgent(page, { label: "Claude Code" });
+  await page.getByText("保留正常会话", { exact: true }).waitFor();
   assert.equal(await clean.count(), 0);
+  assert.equal(await showEmpty.isChecked(), true);
+  await showEmpty.click();
+  await showEmpty.waitFor({ state: "detached" });
   assert.deepEqual(errors, []);
-  console.log(`PASS: Qoder and Codex empty-session cleanup confirmation, details and scoped selection (${engine})`);
+  console.log(`PASS: Qoder and Codex empty-session cleanup confirmation, details, scoped selection and conditional filter (${engine})`);
 } finally {
   await browser.close();
 }

@@ -18,15 +18,20 @@ try {
     codex.installed = !location.search.includes('no-codex');
     const first = fixture.catalog.sessions[0];
     const sessions = [...fixture.catalog.sessions,
-      { ...first, sessionId: 'empty-fixture', title: '空会话样例', realUserCount: 0 },
+      { ...first, sessionId: 'empty-fixture', title: '空会话样例',
+        userCount: 0, assistantCount: 0, realUserCount: 0, assistantTextCount: 0 },
       { ...first, sessionId: 'archived-fixture', title: '归档会话样例', archived: true }];
     install(fixture);
     const original = window.__TAURI_INTERNALS__.invoke;
     const calls = window.__PREFS_CALLS__ = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
       calls.push({ cmd, args });
-      if (cmd === 'catalog') return { ...fixture.catalog, sessions: sessions.filter(session =>
-        (args.includeEmpty || session.realUserCount) && (args.includeArchived || !session.archived)) };
+      if (cmd === 'catalog') {
+        const rows = sessions.filter(session =>
+          (args.includeEmpty || session.realUserCount) && (args.includeArchived || !session.archived));
+        return { ...fixture.catalog, sessions: rows, projects: fixture.catalog.projects.map(project => ({
+          ...project, sessionCount: rows.filter(session => session.projectDir === project.dirName).length })) };
+      }
       return original(cmd, args);
     };
   })})(${JSON.stringify(screenshotFixture)}, ${installScreenshotFixture});` });
@@ -62,10 +67,11 @@ try {
   await card('归档会话样例').waitFor({ timeout: 3000 });
   assert.equal(await combo('当前 Agent').getAttribute('value'), 'codex');
   assert.equal(await checkbox('空会话').isChecked(), true);
+  await card('空会话样例').waitFor();
   assert.equal(await checkbox('已归档').isChecked(), true);
   assert.equal(await page.getByRole('searchbox').inputValue(), '');
   const catalog = await firstCall('catalog');
-  assert.deepEqual([catalog.agent, catalog.includeEmpty, catalog.includeArchived], ['codex', true, true]);
+  assert.deepEqual([catalog.agent, catalog.includeArchived], ['codex', true]);
   await card('给笔记应用添加全文搜索').click();
   await checkbox('上下文').waitFor();
   for (const [name, checked] of [['工具调用', false], ['思考过程', false], ['上下文', true], ['Markdown', false]]) {
