@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-session-manager"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "asm-core",
  "base64 0.22.1",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "asm-core"
-version = "0.1.42"
+version = "0.1.43"
 dependencies = [
  "chrono",
  "dirs 6.0.0",

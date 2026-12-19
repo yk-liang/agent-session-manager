@@ -1,6 +1,6 @@
 [package]
 name = "asm-core"
-version = "0.1.42"
+version = "0.1.43"
 description = "Core backend for Agent Session Manager."
 authors = ["Agent Session Manager contributors"]
 license = "MIT"
