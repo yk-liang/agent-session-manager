@@ -17,6 +17,10 @@ pub(super) fn dir(conversations_root: &Path) -> PathBuf {
     conversations_root.join(DIR)
 }
 
+pub(super) fn path(conversations_root: &Path, session_id: &str) -> PathBuf {
+    dir(conversations_root).join(format!("{session_id}{EXTENSION}"))
+}
+
 pub(super) fn read_dir(conversations_root: &Path, warnings: &mut Vec<String>) -> HashMap<String, bool> {
     let root = dir(conversations_root);
     match fs::metadata(&root) {
@@ -64,7 +68,7 @@ pub(super) fn read_one(
     {
         return None;
     }
-    let path = dir(conversations_root).join(format!("{session_id}{EXTENSION}"));
+    let path = path(conversations_root, session_id);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return None,

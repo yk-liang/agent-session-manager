@@ -433,6 +433,7 @@ fn v2_corruption_stays_visible_and_unrelated_damage_does_not_poison_details() {
         .iter()
         .find(|s| s.session_id == "ses_empty")
         .unwrap();
+    assert!(meta.stats_unknown && !meta.is_empty());
     assert!(search_events_at(&path, meta).is_err());
 }
 

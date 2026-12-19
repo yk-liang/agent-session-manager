@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as api from "./api";
 import { AutoRefreshScheduler } from "./autoRefresh";
-import { AgentCatalogCache, catalogFilterFor, EMPTY_CATALOG } from "./catalogCache";
+import { AgentCatalogCache, catalogFilterFor, EMPTY_CATALOG, withoutEmptySessions } from "./catalogCache";
 import { observeSessionChanges } from "./sessionWatch";
 import type { AgentInfo, CatalogFilter, HostId } from "./types";
 
@@ -30,7 +30,7 @@ export function useSessionCounts(
 function hostCache(caches: Map<HostId, AgentCatalogCache>, host: HostId) {
   let cache = caches.get(host);
   if (!cache) {
-    cache = new AgentCatalogCache((agent, filter, generation, revision) => api.catalog(agent, filter, generation, revision, host));
+    cache = new AgentCatalogCache((agent, includeArchived, generation, revision) => api.catalog(agent, includeArchived, generation, revision, host));
     caches.set(host, cache);
   }
   return cache;
@@ -39,7 +39,7 @@ function hostCache(caches: Map<HostId, AgentCatalogCache>, host: HostId) {
 export function useSessionCatalog(
   host: HostId,
   agent: AgentInfo | undefined,
-  filter: CatalogFilter,
+  { includeEmpty, includeArchived }: CatalogFilter,
   active: boolean,
   blocked: boolean,
   onWatchError: (error: string) => void,
@@ -48,8 +48,9 @@ export function useSessionCatalog(
   const [caches] = useState(() => new Map<HostId, AgentCatalogCache>());
   const cache = hostCache(caches, host);
   const [refreshKey, setRefreshKey] = useState(0);
-  const scope = useMemo(() => ({ host, agent, filter }), [host, agent, filter]);
-  const catalog = useSyncExternalStore(cache.subscribe, () => active && agent ? cache.visible(agent.id, filter) : undefined);
+  const scope = useMemo(() => ({ host, agent, includeArchived }), [host, agent, includeArchived]);
+  const fullCatalog = useSyncExternalStore(cache.subscribe,
+    () => active && agent ? cache.latest(agent.id, includeArchived) : undefined) ?? EMPTY_CATALOG;
   const [status, setStatus] = useState<{ scope: typeof scope; refreshing: boolean; error: string | null }>();
   const scheduler = useRef<AutoRefreshScheduler | null>(null);
   const blockedRef = useRef(blocked);
@@ -58,7 +59,7 @@ export function useSessionCatalog(
   useEffect(() => {
     if (!scope.agent || !active) return;
     const { id } = scope.agent;
-    const { host: targetHost, filter } = scope;
+    const { host: targetHost, includeArchived } = scope;
     let disposed = false;
     const autoRefresh = new AutoRefreshScheduler(reload);
     scheduler.current = autoRefresh;
@@ -69,12 +70,12 @@ export function useSessionCatalog(
       autoRefresh.setBusy(true);
       setStatus({ scope, refreshing: true, error: null });
       try {
-        const catalog = await cache.load(id, filter, generation);
+        const catalog = await cache.load(id, includeArchived, generation);
         if (disposed) return;
         setStatus({ scope, refreshing: false, error: null });
         if (catalog.sessions.some(session => session.statsPending)) {
-          await cache.refine(id, filter, async revision => {
-            const refined = await api.refineCatalog(id, filter, generation, revision, targetHost);
+          await cache.refine(id, includeArchived, async revision => {
+            const refined = await api.refineCatalog(id, includeArchived, generation, revision, targetHost);
             if (disposed) return null;
             if (blockedRef.current) {
               autoRefresh.request("focus");
@@ -106,8 +107,9 @@ export function useSessionCatalog(
   const error = current?.error ?? null;
   return {
     cache,
-    catalog: catalog ?? EMPTY_CATALOG,
-    loading: active && !!agent && !cache.peek(agent.id, filter) && !error,
+    fullCatalog,
+    catalog: includeEmpty ? fullCatalog : withoutEmptySessions(fullCatalog),
+    loading: active && !!agent && !cache.peek(agent.id, includeArchived) && !error,
     refreshing: active && (current?.refreshing ?? false),
     error,
     refresh: () => setRefreshKey(key => key + 1),

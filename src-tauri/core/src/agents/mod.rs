@@ -90,6 +90,9 @@ pub struct SessionMeta {
     /// 首屏仅有文件头时尚无精确计数；后台摘要完成后清除。
     #[serde(default)]
     pub stats_pending: bool,
+    /// 消息记录损坏或无法查询，计数不可信，不能据此判空。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stats_unknown: bool,
     /// 在 Agent 允许删除时进一步限制单条会话；缺省沿用 Agent 的策略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_delete: Option<bool>,
@@ -116,7 +119,7 @@ impl SessionMeta {
     }
 
     fn is_empty(&self) -> bool {
-        self.codex.as_ref()
+        !self.stats_unknown && self.codex.as_ref()
             .filter(|thread| !thread.can_resume || matches!(thread.source.as_deref(), Some("exec" | "mcp" | "appServer")))
             .and_then(|thread| thread.empty)
             .unwrap_or(self.real_user_count == 0 && (self.subagent.is_none() || self.assistant_count == 0))

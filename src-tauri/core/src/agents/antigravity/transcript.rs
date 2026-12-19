@@ -110,6 +110,7 @@ pub(super) fn read(path: &Path, events: bool) -> Result<SessionDetail, String> {
             has_transcript: false,
             archived: false,
             stats_pending: false,
+            stats_unknown: false,
             can_delete: None,
             source_files: vec![path.to_path_buf(), wal],
         };
@@ -692,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn archived_session_in_primary_root_is_not_resurrected_by_unarchived_backup_root() {
+    fn duplicate_roots_keep_archive_state_and_prefer_copies_with_content() {
         let dir = tempfile::tempdir().unwrap();
         let primary_conv = dir.path().join("primary/conversations");
         let primary_ann = dir.path().join("primary/annotations");
@@ -738,13 +739,24 @@ mod tests {
         assert!(hidden.sessions.is_empty());
 
         let shown = super::super::catalog_in(
-            &[primary_conv, backup_conv],
+            &[primary_conv.clone(), backup_conv.clone()],
             crate::agents::CatalogFilter { include_empty: false, include_archived: true },
             &|| false,
         )
         .unwrap();
         assert_eq!(shown.sessions.len(), 1);
         assert!(shown.sessions[0].archived);
+
+        std::fs::remove_file(primary_ann.join("same-1.pbtxt")).unwrap();
+        rusqlite::Connection::open(primary_conv.join("same-1.db")).unwrap().execute("DELETE FROM steps", []).unwrap();
+        let full = super::super::catalog_in(
+            &[primary_conv, backup_conv],
+            crate::agents::CatalogFilter { include_empty: true, include_archived: false },
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(full.sessions.len(), 1);
+        assert!(!full.sessions[0].is_empty());
     }
 
     #[test]

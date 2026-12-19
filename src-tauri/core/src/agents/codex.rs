@@ -762,6 +762,7 @@ fn to_meta(p: &ParsedRollout, thread_name: Option<&String>) -> SessionMeta {
         has_transcript: true,
         archived: false,
         stats_pending: false,
+        stats_unknown: false,
         can_delete: None,
         source_files: Vec::new(),
     }

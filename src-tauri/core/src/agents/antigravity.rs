@@ -1,5 +1,6 @@
 mod annotations;
 mod deletion;
+mod empty;
 pub(crate) mod models;
 pub(crate) mod proto;
 pub(crate) mod storage;
@@ -9,7 +10,7 @@ mod tools;
 mod transcript;
 
 use super::lineage::{Lineage, Node};
-use super::deletion::{Outcome, PreserveUsage};
+use super::deletion::{EmptySessionCleanup, Outcome, PreserveUsage};
 use super::search::SessionRef;
 use super::{
     assemble_catalog, expand_tilde, read_dir_warned, AgentSource, AgentWatchPaths, Catalog,
@@ -248,13 +249,16 @@ fn load_index(root: &Path, warnings: &mut Vec<String>) -> Index {
     })
 }
 
+/// 同一会话的多份副本中，有内容的优先于空副本，避免隐藏空会话时连带隐藏已有对话。
 fn prefer(next: &SessionMeta, old: &SessionMeta) -> bool {
     (
+        !next.is_empty(),
         super::timestamp(next.last_ts.as_deref()),
         next.user_count,
         next.assistant_count,
         next.entrypoint.as_deref() == Some("cli"),
     ) > (
+        !old.is_empty(),
         super::timestamp(old.last_ts.as_deref()),
         old.user_count,
         old.assistant_count,
@@ -305,6 +309,13 @@ fn read_session_in(
         .into_iter()
         .next()
         .unwrap_or_else(|| "Antigravity 会话不存在或项目已变化".into()))
+}
+
+/// 永久删除使用的 agy 可执行文件和主目录。
+fn cli() -> Result<(PathBuf, PathBuf), String> {
+    let bin = super::find_executable("agy").ok_or("未找到 agy，请安装支持会话删除的 Antigravity CLI")?;
+    let home = dirs::home_dir().ok_or("无法确定 Antigravity CLI 的主目录")?;
+    Ok((bin, home))
 }
 
 pub struct AntigravitySource;
@@ -380,14 +391,16 @@ impl AgentSource for AntigravitySource {
         let root = dirs::home_dir().and_then(|home| deletion::managed_root(&home, &conversation_dirs()));
         deletion::policy(root.as_deref(), super::find_executable("agy").as_deref())
     }
+    fn empty_session_cleanup(&self) -> Option<&dyn EmptySessionCleanup> {
+        (self.delete_policy() == DeletePolicy::Permanent).then_some(self as &dyn EmptySessionCleanup)
+    }
     fn delete_sessions(
         &self,
         sessions: &[SessionRef],
         preserve: &mut dyn PreserveUsage,
         outcome: &mut Outcome<'_>,
     ) -> Result<(), String> {
-        let bin = super::find_executable("agy").ok_or("未找到 agy，请安装支持会话删除的 Antigravity CLI")?;
-        let home = dirs::home_dir().ok_or("无法确定 Antigravity CLI 的主目录")?;
+        let (bin, home) = cli()?;
         deletion::delete(&bin, &home, &conversation_dirs(), sessions, preserve, outcome)
     }
     fn resume_entrypoint(&self) -> Option<&'static str> {
