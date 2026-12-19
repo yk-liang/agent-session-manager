@@ -29,7 +29,8 @@ try {
     const agents=[{id:'qoder',displayName:'Qoder',installed:true,supportsFork:true,dataDir:'/tmp/qoder',deletePolicy:'trash'},{id:'codex',displayName:'Codex',installed:true,supportsFork:false,dataDir:'/tmp/codex',deletePolicy:'trash'}];
     const records={qoder:[a,b,c],codex:[d]};
     const state={calls:[],hold:false,pending:[],fail:false,moveMessage:false};window.__SEARCH_TEST__=state;
-    window.__TAURI_INTERNALS__={transformCallback:cb=>cb,invoke:async(command,args={})=>{
+    let callbacks=0;
+    window.__TAURI_INTERNALS__={transformCallback:()=>++callbacks,invoke:async(command,args={})=>{
       state.calls.push({command,args:structuredClone(args)});
       if(command==='list_agents')return agents;
       if(command==='cancel_conversation_search')return null;
@@ -45,15 +46,14 @@ try {
         return {meta,events};
       }
       if(command==='search_conversations'){
-        const held=state.hold;
-        if(held)await new Promise(resolve=>state.pending.push(resolve));
-        if(state.fail)throw Error('Mock search failed');
         const ids=args.query==='目标针'?(args.agent==='codex'?['dddd']:['aaaa','bbbb']):args.query==='旧查询'?['aaaa']:args.query==='新查询'?['bbbb']:[];
         const hits=ids.flatMap(id=>{
           const meta=records[args.agent].find(s=>s.sessionId===id);
           if(!meta||!args.targets.some(t=>t.sessionId===id&&t.projectDir===meta.projectDir))return[];
           return[{sessionId:id,projectDir:meta.projectDir,eventIndex:id==='aaaa'?12:0,eventId:id==='dddd'?null:`hit-${id}`,role:id==='aaaa'?'user':'assistant',snippet:id==='aaaa'?'…用户正文里出现 目标针 😀，标题没有这个词。':id==='bbbb'?`助手正文包含 ${args.query}。`:'另一 Agent 的目标针正文。'}];
         });
+        if(state.hold)await new Promise(resolve=>state.pending.push({resolve,preview:()=>args.progress.onmessage(hits.slice(0,1))}));
+        if(state.fail)throw Error('Mock search failed');
         return {hits,skipped:args.query==='部分失败'?1:0,cancelled:false};
       }
       throw Error(`Unexpected command: ${command}`);
@@ -97,13 +97,19 @@ try {
   await page.evaluate(()=>window.__SEARCH_TEST__.hold=true);
   await search.fill('旧查询');
   await page.waitForFunction(()=>window.__SEARCH_TEST__.pending.length===1);
+  await page.evaluate(()=>window.__SEARCH_TEST__.pending[0].preview());
+  await page.locator('.session-card',{hasText:'普通标题甲'}).locator('.session-search-snippet').waitFor();
+  await page.locator('.search-status',{hasText:'正在搜索正文…'}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'批量管理',exact:true}).isDisabled());
+  pass('previewed hits are shown while the search is still running and batch actions stay locked');
+
   await page.evaluate(()=>window.__SEARCH_TEST__.hold=false);
   await search.fill('新查询');
   await page.locator('.session-card',{hasText:'普通标题乙'}).waitFor();
-  await page.evaluate(()=>window.__SEARCH_TEST__.pending.splice(0).forEach(resolve=>resolve()));
+  await page.evaluate(()=>window.__SEARCH_TEST__.pending.splice(0).forEach(request=>{request.preview();request.resolve();}));
   assert.equal(await page.locator('.session-card',{hasText:'普通标题甲'}).count(),0);
   assert.equal(await page.locator('.session-card').count(),1);
-  pass('late responses from an old query cannot reintroduce stale hits');
+  pass('late previews and responses from an old query cannot reintroduce stale hits');
 
   await page.evaluate(()=>window.__SEARCH_TEST__.hold=true);
   await search.fill('目标针');
@@ -111,7 +117,7 @@ try {
   await page.evaluate(()=>window.__SEARCH_TEST__.hold=false);
   await chooseAgent(page, 'codex');
   await page.locator('.session-card',{hasText:'另一 Agent 的记录'}).waitFor();
-  await page.evaluate(()=>window.__SEARCH_TEST__.pending.splice(0).forEach(resolve=>resolve()));
+  await page.evaluate(()=>window.__SEARCH_TEST__.pending.splice(0).forEach(request=>request.resolve()));
   assert.equal(await page.locator('.session-card').count(),1);
   assert.ok((await page.locator('.session-search-snippet').textContent()).includes('另一 Agent'));
   await page.locator('.session-card').click();
@@ -128,16 +134,18 @@ try {
   assert.equal(await page.locator('.session-card').count(),0);
   await search.fill('部分失败');
   await page.getByRole('status').getByText('无法搜索 1 个会话',{exact:true}).waitFor();
-  await page.evaluate(()=>window.__SEARCH_TEST__.fail=true);
-  await search.fill('失败查询');
-  await page.getByRole('button',{name:'重试',exact:true}).waitFor();
-  await page.evaluate(()=>window.__SEARCH_TEST__.fail=false);
-  const beforeRetry = await page.evaluate(()=>window.__SEARCH_TEST__.calls.length);
-  await page.getByRole('button',{name:'重试',exact:true}).click();
-  await page.waitForFunction(count=>window.__SEARCH_TEST__.calls.length>count,beforeRetry);
-  await page.getByRole('button',{name:'重试',exact:true}).waitFor({state:'detached'});
+  await page.evaluate(()=>{window.__SEARCH_TEST__.fail=true;window.__SEARCH_TEST__.hold=true;});
   await search.fill('目标针');
+  await page.waitForFunction(()=>window.__SEARCH_TEST__.pending.length===1);
+  await page.evaluate(()=>window.__SEARCH_TEST__.pending[0].preview());
   await page.locator('.session-search-snippet').waitFor();
+  await page.evaluate(()=>{window.__SEARCH_TEST__.hold=false;window.__SEARCH_TEST__.pending.splice(0).forEach(request=>request.resolve());});
+  await page.getByRole('button',{name:'重试',exact:true}).waitFor();
+  assert.equal(await page.locator('.session-card').count(),0,'previews of a failed search must not remain selectable');
+  await page.evaluate(()=>window.__SEARCH_TEST__.fail=false);
+  await page.getByRole('button',{name:'重试',exact:true}).click();
+  await page.locator('.session-card',{hasText:'另一 Agent 的记录'}).locator('.session-search-snippet').waitFor();
+  await page.locator('.search-status').waitFor({state:'detached'});
   assert.deepEqual(errors,[]);
   pass('no-match, partial failure and retry states remain usable without browser errors');
   console.log(`PASS: ${checks} conversation search checks (${engine})`);

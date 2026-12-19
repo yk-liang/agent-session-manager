@@ -44,12 +44,12 @@ pub(super) fn check_and_export(
     search::register(&source, &catalog);
     let target = search::SessionRef::from(&source.0.meta);
     assert!(
-        search::search(&source, &[target.clone()], hidden, search::next_generation())
+        search::search(&source, &[target.clone()], hidden, search::next_generation(), &|_| {})
             .unwrap()
             .hits
             .is_empty()
     );
-    let result = search::search(&source, &[target], visible, search::next_generation()).unwrap();
+    let result = search::search(&source, &[target], visible, search::next_generation(), &|_| {}).unwrap();
     assert!(!result.hits.is_empty(), "missing visible text for {name}");
     for hit in &result.hits {
         let event = &source.0.events[hit.event_index];

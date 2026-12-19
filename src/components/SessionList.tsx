@@ -8,7 +8,7 @@ import type { SessionListRow } from "../sessionTree";
 import { QODER_CN } from "../sessionSources";
 import ModelLabel from "./ModelLabel";
 import HighlightedText from "./HighlightedText";
-import SearchField from "./SearchField";
+import SessionSearchField from "./SessionSearchField";
 import ReadDiagnostics from "./ReadDiagnostics";
 import SessionActions from "./SessionActions";
 import CopyButton from "./CopyButton";
@@ -52,7 +52,7 @@ interface Props {
   warnings: string[];
   onRetryLoad: () => void;
   failures: SessionDeleteFailure[];
-  searchHits: Map<string, ConversationSearchHit>;
+  searchHits: ReadonlyMap<string, ConversationSearchHit>;
   searchPending: boolean;
   searchSkipped: number;
   searchError: string | null;
@@ -152,8 +152,7 @@ export default function SessionList({
   return (
     <div className="session-list" aria-busy={busy}>
       <div className="search-box">
-        <SearchField placeholder="搜索会话或正文…" aria-label="搜索会话或正文"
-          maxLength={256} value={search} onChange={onSearch} disabled={disabled} />
+        <SessionSearchField value={search} onChange={onSearch} disabled={disabled} />
         {(searchPending || searchSkipped > 0 || searchError) && (
           <div className={`search-status${searchSkipped || searchError ? " warning" : ""}`} role="status" title={searchError ?? undefined}>
             {searchPending ? "正在搜索正文…" : searchError ? <>无法搜索正文 <button type="button" onClick={onRetrySearch} disabled={disabled}>重试</button></> : `无法搜索 ${searchSkipped} 个会话`}

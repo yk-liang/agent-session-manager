@@ -35,8 +35,7 @@ export function sessionTree(sessions: SessionMeta[]) {
     return path;
   };
 
-  const rows = (scope: SessionMeta[], expanded: ReadonlySet<string>, flat: boolean): SessionListRow[] => {
-    if (flat) return scope.map(session => ({ session, key: sessionKey(session), depth: 0, childCount: 0, guides: [] }));
+  const rows = (scope: SessionMeta[], expanded: ReadonlySet<string>): SessionListRow[] => {
     const keys = new Set(scope.map(sessionKey));
     const roots = scope.filter(session => {
       const parent = parents.get(sessionKey(session));

@@ -36,6 +36,22 @@ pub(super) fn message(ordinal: u64, role: &str, text: &str) -> Value {
             "id":format!("message-{ordinal}"), "content":[{"type":"text","text":text}]}})
 }
 
+/// 搜索省略工具内容，但事件数量、顺序和正文都与详情一致。
+pub(super) fn assert_search_matches(meta: &SessionMeta, events: &[Value]) {
+    let searched = CodexSource.search_events(meta).unwrap();
+    assert_eq!(searched.len(), events.len());
+    for (searched, event) in searched.iter().zip(events) {
+        let block = &event["message"]["content"][0];
+        if matches!(block["type"].as_str(), Some("tool_use" | "tool_result")) {
+            for field in ["type", "id", "tool_use_id"] {
+                assert_eq!(searched["message"]["content"][0][field], block[field]);
+            }
+        } else {
+            assert_eq!(searched, event);
+        }
+    }
+}
+
 #[test]
 fn compressed_rollout_keeps_interactive_session_visible() {
     let temp = tempfile::tempdir().unwrap();
@@ -587,7 +603,7 @@ fn model_follows_effective_page_boundaries_and_new_calls_but_not_blank_metadata(
     }
     for mode in [ReadMode::Summary, ReadMode::Events, ReadMode::View] {
         let pages = history::read_headers(&[parent.clone(), child.clone()], &mut Vec::new(), &|| false).unwrap();
-        let (detail, _) = history::read(&pages, mode).unwrap();
+        let (detail, _) = history::read(&pages, mode, &|| false).unwrap();
         assert_eq!(detail.meta.model.as_deref(), Some("used-model"));
     }
     assert_eq!(
@@ -832,6 +848,7 @@ text('tools.exec_command({cmd:"do not parse"})');"#;
         mismatched_patch, output("patch-section-a", 30, "Script completed\nOutput:\nok"),
     ]);
     let view = read_session_mode(&root, "script-thread", ReadMode::View).unwrap();
+    assert_search_matches(&view.meta, &view.events);
     let blocks: Vec<_> = view.events.iter().filter_map(|event| event.pointer("/message/content/0")).collect();
     let load = |block: &Value| crate::agents::read_tool_payload(block["deferred"].as_str().unwrap()).unwrap();
     assert!(!blocks.iter().any(|block| block["id"] == "parent" || block["tool_use_id"] == "parent"));

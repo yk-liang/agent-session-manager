@@ -125,6 +125,7 @@ fn context_is_preserved_without_polluting_counts_titles_search_or_event_identity
             &[target.clone()],
             query,
             super::super::search::next_generation(),
+            &|_| {},
         )
         .unwrap()
     };
@@ -275,7 +276,7 @@ fn actual_context_log_is_read_only_if_requested() {
     };
     let path = Path::new(&path);
     let before = fs::read(path).unwrap();
-    let (parsed, warnings) = read_rollout(path, ReadMode::View, ReadLimit::default(), None, &mut super::wrappers::Activity::default()).split();
+    let (parsed, warnings) = read_rollout(path, ReadMode::View, ReadLimit::default(), None, &mut super::wrappers::Activity::default(), &|| false).split();
     let parsed = parsed.unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(parsed

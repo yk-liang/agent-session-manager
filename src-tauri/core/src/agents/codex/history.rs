@@ -53,7 +53,7 @@ pub(super) fn read_header(path: &PathBuf) -> Result<(Option<ParsedRollout>, Vec<
     HEADERS.get_or_init(|| FileCache::new(4096)).load(
         "codex-header",
         std::slice::from_ref(path),
-        || Ok(read_rollout(path, ReadMode::Header, ReadLimit::default(), None, &mut super::wrappers::Activity::default()).split()),
+        || Ok(read_rollout(path, ReadMode::Header, ReadLimit::default(), None, &mut super::wrappers::Activity::default(), &|| false).split()),
         |(header, warnings)| header.is_some() && warnings.is_empty(),
     )
 }
@@ -326,14 +326,19 @@ fn resolve<'a>(
 }
 
 /// 列表、搜索只索引本会话自己的页面，避免在每个分支下重复计数或命中同一段对话。
-pub(super) fn read(pages: &[Page], mode: ReadMode) -> Result<(SessionDetail, Vec<String>), String> {
-    read_history(pages, mode, None)
+pub(super) fn read(
+    pages: &[Page],
+    mode: ReadMode,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(SessionDetail, Vec<String>), String> {
+    read_history(pages, mode, None, cancelled)
 }
 
 pub(super) fn read_history(
     pages: &[Page],
     mode: ReadMode,
     groups: Option<&PageGroups>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<(SessionDetail, Vec<String>), String> {
     let (chain, mut warnings) = resolve(pages, groups);
     // 目录统计可读取的本地片段；历史引用缺失在打开具体详情时提示，避免启动时反复告警。
@@ -345,12 +350,12 @@ pub(super) fn read_history(
     let own = threads.next_back().ok_or("缺少 Codex 会话日志")?;
     let mut prefix = Vec::new();
     for ancestor in threads {
-        match read_chain(ancestor, mode, &mut warnings) {
+        match read_chain(ancestor, mode, &mut warnings, cancelled) {
             Ok(part) => prefix.extend(part.events),
             Err(error) => warnings.push(error),
         }
     }
-    let mut detail = read_chain(own, mode, &mut warnings)?;
+    let mut detail = read_chain(own, mode, &mut warnings, cancelled)?;
     detail.meta.size_bytes = Some(pages.iter().map(|p| p.header.size_bytes).sum());
     detail.meta.source_files = pages.iter().map(|p| p.path.clone()).collect();
     if !prefix.is_empty() {
@@ -365,6 +370,7 @@ fn read_chain(
     chain: &[Segment<'_>],
     mode: ReadMode,
     warnings: &mut Vec<String>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<SessionDetail, String> {
     let latest = chain.last().ok_or("缺少 Codex 会话日志")?.0;
     let mut meta = to_meta(&latest.header, None);
@@ -377,6 +383,7 @@ fn read_chain(
     let mut activity = super::wrappers::Activity::default();
     let multiple_pages = chain.iter().filter(|(_, l)| l.bytes != Some(0)).count() > 1;
     for &(page, limit) in chain {
+        check_catalog_cancelled(cancelled)?;
         if limit.bytes == Some(0) {
             continue;
         }
@@ -391,6 +398,7 @@ fn read_chain(
                 None
             },
             &mut activity,
+            cancelled,
         )
         .split();
         warnings.extend(ws);

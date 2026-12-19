@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, type MouseEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, type MouseEvent } from "react";
 import { ArrowDown, ChevronDown, GitBranch } from "lucide-react";
 import CopyButton from "./CopyButton";
 import { CheckboxField } from "./Checkbox";
@@ -49,7 +49,7 @@ function SessionId({ id, parent = false, onError }: { id: string; parent?: boole
   );
 }
 
-export default function SessionDetailView({ host, detail, reading, agent, onRequestDelete, onToggleArchive, onOpenParent, onReveal, actionsDisabled, toast, searchTarget = null, onRetryRead }: Props) {
+export default memo(function SessionDetailView({ host, detail, reading, agent, onRequestDelete, onToggleArchive, onOpenParent, onReveal, actionsDisabled, toast, searchTarget = null, onRetryRead }: Props) {
   const { meta } = detail;
   const key = sessionKey(meta);
   const parentId = meta.subagent?.parentId;
@@ -268,4 +268,4 @@ export default function SessionDetailView({ host, detail, reading, agent, onRequ
       </div>
     </div></DetailState.Provider>
   );
-}
+});

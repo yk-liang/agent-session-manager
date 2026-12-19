@@ -22,8 +22,10 @@ import ReadDiagnostics from "./components/ReadDiagnostics";
 import UpdateModal from "./components/UpdateModal";
 import * as api from "./api";
 import { useAppUpdater } from "./useAppUpdater";
-import { canDeleteSession, displaySessionId, isEmptySession, sessionKey } from "./utils";
+import { canDeleteSession, isEmptySession, sessionKey } from "./utils";
 import { useConversationSearch } from "./useConversationSearch";
+import { useStableCallback } from "./useStableCallback";
+import { searchRows } from "./sessionSearch";
 import { catalogGroups } from "./sessionGroups";
 import { QODER_CN, sessionAgentId, sessionAgents } from "./sessionSources";
 import { useSessionCatalog, useSessionCounts } from "./useSessionCatalog";
@@ -186,8 +188,8 @@ export default function App() {
   const batchBusy = loading || refreshing;
 
   const clearBatchSelection = () => {
-    setCheckedSessionKeys(new Set());
-    setBatchFailures([]);
+    setCheckedSessionKeys(current => current.size ? new Set() : current);
+    setBatchFailures(current => current.length ? [] : current);
   };
 
   const selectSessionScope = (project: string | null) => {
@@ -222,8 +224,7 @@ export default function App() {
     setSelectedProject(null);
     setSearch("");
     setBatchMode(false);
-    setCheckedSessionKeys(new Set());
-    setBatchFailures([]);
+    clearBatchSelection();
     setExpandedSessions(new Set());
     setRequestReveal(DEFAULT_CATALOG_FILTER);
     setRequestCounts(new Map());
@@ -252,10 +253,10 @@ export default function App() {
     }, "切换 Agent");
   };
 
-  const selectProject = (dirName: string | null) => {
+  const selectProject = useStableCallback((dirName: string | null) => {
     if (sessionActionsBusy || mutationRunning.current) return;
     selectSessionScope(dirName);
-  };
+  });
 
   const { groups: sidebarGroups, byGroup, hints: groupHints, projectlessKeys: hiddenPathKeys, tree, mixedQoder } = catalogGroups(catalog);
   const scopedSessions = selectedProject === null ? catalog.sessions : byGroup.get(selectedProject) ?? NO_SESSIONS;
@@ -267,23 +268,16 @@ export default function App() {
     setCheckedSessionKeys(new Set());
   }, [sidebarGroups, selectedProject, loading, sessionActionsBusy, page, closeSessionDetail]);
   const query = search.trim();
-  const contentSearch = useConversationSearch(activeHost, selectedAgent, query, scopedSessions, catalogActive && !loading);
+  const scopeKey = JSON.stringify([activeHost, connectionId, selectedAgent, selectedProject, catalogFilter]);
+  const contentSearch = useConversationSearch(activeHost, selectedAgent, query, scopeKey, scopedSessions, catalogActive && !loading);
 
-  const filtered = useMemo(() => {
-    const q = query.toLowerCase();
-    if (!q) return scopedSessions;
-    return scopedSessions.filter((s) => {
-      return contentSearch.hits.has(sessionKey(s)) || [s.title, displaySessionId(s), s.cwd, s.model, s.codex?.source, s.codex?.threadSource]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q));
-    });
-  }, [scopedSessions, query, contentSearch.hits]);
   const scopeKeys = useMemo(() => new Set(scopedSessions.map(sessionKey)), [scopedSessions]);
   const activeRevealKey = !query && revealKey && scopeKeys.has(revealKey) ? revealKey : null;
   const expanded = useMemo(() => activeRevealKey
     ? new Set([...expandedSessions, ...tree.ancestors(activeRevealKey, scopeKeys)])
     : expandedSessions, [activeRevealKey, expandedSessions, tree, scopeKeys]);
-  const sessionRows = useMemo(() => tree.rows(filtered, expanded, Boolean(query)), [tree, filtered, expanded, query]);
+  const sessionRows = useMemo(() => query ? searchRows(scopedSessions, query, contentSearch.hits) : tree.rows(scopedSessions, expanded),
+    [tree, scopedSessions, expanded, query, contentSearch.hits]);
   const deletableKeys = useMemo(() => new Set(sessionRows.filter(row => canDeleteSession(currentAgent, row.session))
     .map(row => row.key)), [currentAgent, sessionRows]);
 
@@ -318,14 +312,16 @@ export default function App() {
     setRevealKey(key => key === activeRevealKey ? null : key);
   }, [activeRevealKey, expanded]);
 
-  function openParentSession() {
+  const openParentSession = useStableCallback(() => {
     if (!parent || !selectedAgent || sessionActionsBusy || mutationRunning.current) return;
     const key = sessionKey(parent);
     if (!scopeKeys.has(key)) selectSessionScope(null);
     changeSearch("");
     setRevealKey(key);
     void loadSession(selectedAgent, parent, { matchSearch: false });
-  }
+  });
+
+  const revealSelectedSession = useStableCallback(() => setRevealKey(selectedSessionKey));
 
   const changeFilter = (next: CatalogFilter) => {
     if (sessionActionsBusy || mutationRunning.current) return;
@@ -357,6 +353,10 @@ export default function App() {
     }
     void loadSession(selectedAgent, session);
   };
+
+  const reopenSession = useStableCallback(() => {
+    if (selectedDetail) openSession(selectedDetail.meta);
+  });
 
   // 若打开会话时目录统计尚未完成，首次完成时只建立基线。
   const detailContentVersion = useRef<{ key: string; stamp: string | null; refreshingStamp?: string } | null>(null);
@@ -475,9 +475,9 @@ export default function App() {
     setOperation({ kind: "confirmDelete", request: { ...target, agent: currentAgent } });
   };
 
-  const requestSessionDelete = (session: SessionMeta) => requestDeletion({ mode: "single", sessions: [session] });
+  const requestSessionDelete = useStableCallback((session: SessionMeta) => requestDeletion({ mode: "single", sessions: [session] }));
 
-  const toggleSessionArchive = async (session: SessionMeta) => {
+  const toggleSessionArchive = useStableCallback(async (session: SessionMeta) => {
     if (!currentAgent?.supportsArchive || sessionActionsBusy || mutationRunning.current) return;
     const archived = !session.archived;
     mutationRunning.current = true;
@@ -505,7 +505,7 @@ export default function App() {
       setOperation(null);
       refreshCatalog();
     }
-  };
+  });
 
   const requestBatchDelete = () => {
     if (batchBusy) return;
@@ -654,7 +654,7 @@ export default function App() {
         </Sidebar>}
         sessionList={page === "sessions" && !showingRemoteStatus ? <SessionList
           host={activeHost}
-          scopeKey={JSON.stringify([activeHost, selectedAgent, selectedProject, catalogFilter])}
+          scopeKey={scopeKey}
           rows={sessionRows}
           expanded={expanded}
           onToggleChildren={toggleChildren}
@@ -724,11 +724,11 @@ export default function App() {
             onRequestDelete={requestSessionDelete}
             onToggleArchive={toggleSessionArchive}
             onOpenParent={parent ? openParentSession : undefined}
-            onReveal={hidingSessionKey && selectedSessionKey ? () => setRevealKey(selectedSessionKey) : undefined}
+            onReveal={hidingSessionKey ? revealSelectedSession : undefined}
             actionsDisabled={sessionActionsBusy}
             toast={showToast}
             searchTarget={searchTarget?.query === query ? searchTarget : null}
-            onRetryRead={() => void openSession(selectedDetail.meta)}
+            onRetryRead={reopenSession}
           />
         ) : readRequest ? (
           <div className="detail-read-state" aria-busy={readRequest.pending}>
