@@ -1,3 +1,4 @@
+import { installSessionSearchFixture } from '../fixtures/session-search.mjs';
 import { chooseAgent } from '../helpers/agent-switcher.mjs';
 import { engine, baseURL, artifactDir } from "../helpers/browser.mjs";
 import { chromium, webkit } from 'playwright';
@@ -16,49 +17,7 @@ let checks=0;
 const pass=label=>console.log(`PASS ${++checks}: ${label}`);
 
 try {
-  await page.addInitScript(() => {
-    const meta=(id,project,title)=>({sessionId:id,projectDir:project,title,cwd:`/tmp/${project.slice(1)}`,model:'auto',firstTs:null,lastTs:null,realUserCount:1,assistantTextCount:1,userCount:1,assistantCount:1,sizeBytes:2048,hasTranscript:true});
-    const a=meta('aaaa','-one','普通标题甲'),b=meta('bbbb','-two','普通标题乙'),c=meta('cccc','-one','目标针·标题匹配'),d=meta('dddd','-codex','另一 Agent 的记录');
-    const filler=Array.from({length:80},(_,i)=>({type:'assistant',uuid:`filler-${i}`,message:{content:`前面的消息 ${i}\n`+'用于滚动定位的正文\n'.repeat(8)}}));
-    const messages={
-      aaaa:[...filler,{type:'user',uuid:'hit-aaaa',message:{content:'这里只在用户正文里出现 目标针 😀，标题没有这个词。'}},{type:'assistant',uuid:'hidden',message:{content:[{type:'thinking',thinking:'隐藏思考词'},{type:'tool_use',id:'tool',input:{text:'工具日志词'}}]}}],
-      bbbb:[{type:'assistant',uuid:'hit-bbbb',message:{content:[{type:'text',text:'助手正文包含 目标针，也有 新查询。'}]}}],
-      cccc:[{type:'user',uuid:'no-hit',message:{content:'只有标题匹配，正文不匹配。'}}],
-      dddd:[{type:'user',uuid:'another-hit',message:{content:'目标针是另一个问题。'}},{type:'assistant',message:{content:'这是另一 Agent 的目标针正文。'}}],
-    };
-    const agents=[{id:'qoder',displayName:'Qoder',installed:true,supportsFork:true,dataDir:'/tmp/qoder',deletePolicy:'trash'},{id:'codex',displayName:'Codex',installed:true,supportsFork:false,dataDir:'/tmp/codex',deletePolicy:'trash'}];
-    const records={qoder:[a,b,c],codex:[d]};
-    const state={calls:[],hold:false,pending:[],fail:false,moveMessage:false};window.__SEARCH_TEST__=state;
-    let callbacks=0;
-    window.__TAURI_INTERNALS__={transformCallback:()=>++callbacks,invoke:async(command,args={})=>{
-      state.calls.push({command,args:structuredClone(args)});
-      if(command==='list_agents')return agents;
-      if(command==='cancel_conversation_search')return null;
-      if(command==='catalog'){
-        const sessions=records[args.agent];
-        return {sessions,projects:[...new Set(sessions.map(s=>s.projectDir))].map(project=>({dirName:project,displayPath:`/tmp/${project.slice(1)}`,sessionCount:sessions.filter(s=>s.projectDir===project).length,lastActivity:null})),warnings:[]};
-      }
-      if(command==='read_session'){
-        const meta=records[args.agent].find(s=>s.sessionId===args.sessionId&&s.projectDir===args.projectDir);
-        if(!meta)throw Error('Wrong project or agent');
-        const events=structuredClone(messages[meta.sessionId]);
-        if(state.moveMessage&&meta.sessionId==='aaaa')events.unshift({type:'user',uuid:'inserted',message:{content:'后来插入的消息'}});
-        return {meta,events};
-      }
-      if(command==='search_conversations'){
-        const ids=args.query==='目标针'?(args.agent==='codex'?['dddd']:['aaaa','bbbb']):args.query==='旧查询'?['aaaa']:args.query==='新查询'?['bbbb']:[];
-        const hits=ids.flatMap(id=>{
-          const meta=records[args.agent].find(s=>s.sessionId===id);
-          if(!meta||!args.targets.some(t=>t.sessionId===id&&t.projectDir===meta.projectDir))return[];
-          return[{sessionId:id,projectDir:meta.projectDir,eventIndex:id==='aaaa'?12:0,eventId:id==='dddd'?null:`hit-${id}`,role:id==='aaaa'?'user':'assistant',snippet:id==='aaaa'?'…用户正文里出现 目标针 😀，标题没有这个词。':id==='bbbb'?`助手正文包含 ${args.query}。`:'另一 Agent 的目标针正文。'}];
-        });
-        if(state.hold)await new Promise(resolve=>state.pending.push({resolve,preview:()=>args.progress.onmessage(hits.slice(0,1))}));
-        if(state.fail)throw Error('Mock search failed');
-        return {hits,skipped:args.query==='部分失败'?1:0,cancelled:false};
-      }
-      throw Error(`Unexpected command: ${command}`);
-    }};
-  });
+  await page.addInitScript(installSessionSearchFixture);
   await page.goto(baseURL);
   const search=page.getByRole('searchbox',{name:'搜索会话或正文',exact:true});
   await page.locator('.session-card').first().waitFor();
@@ -82,6 +41,143 @@ try {
   assert.ok(await page.locator('.detail-body').evaluate(el=>el.scrollTop)>500);
   await page.screenshot({path:path.join(artifacts,`conversation-search-${engine}.png`)});
   pass('click finds the message by UUID after event positions change, scrolls and highlights');
+
+  const find=page.getByRole('textbox',{name:'在会话中查找',exact:true});
+  const current=page.locator('.detail-body mark[aria-current="true"]');
+  const checkMatch=async (count,eventIndex)=>{
+    await page.locator('.session-find').getByText(count,{exact:true}).waitFor({timeout:3000});
+    await page.waitForFunction(index=>{
+      const marks=document.querySelectorAll('.detail-body mark[aria-current="true"]');
+      const mark=marks[0]?.getBoundingClientRect();
+      const body=document.querySelector('.detail-body').getBoundingClientRect();
+      const bar=document.querySelector('.session-find').getBoundingClientRect();
+      return marks.length===1 && marks[0].closest('.event-group').id==='ev-'+index &&
+        mark.top>=body.top && mark.bottom<=body.bottom && (mark.right<=bar.left || mark.top>=bar.bottom);
+    },eventIndex,{timeout:3000});
+  };
+  await find.waitFor({timeout:3000});
+  assert.equal(await find.inputValue(),'目标针');
+  assert.ok(!await find.evaluate(el=>el===document.activeElement));
+  await checkMatch('1/1',81);
+  await page.locator('.session-card',{hasText:'普通标题乙'}).click();
+  await checkMatch('1/4',0);
+  const reads=()=>page.evaluate(()=>window.__SEARCH_TEST__.calls.filter(c=>c.command==='read_session').length);
+  const beforeEnter=await reads();
+  await page.keyboard.press('Enter');
+  await checkMatch('2/4',0);
+  const selectedCard=page.locator('.session-card.active .session-card-open');
+  await selectedCard.press('Shift+Enter');
+  await checkMatch('1/4',0);
+  assert.equal(await reads(),beforeEnter);
+  await page.keyboard.press('Meta+f');
+  assert.ok(await find.evaluate(el=>el===document.activeElement && el.selectionStart===0 && el.selectionEnd===el.value.length));
+  await page.keyboard.press('Enter');
+  await checkMatch('2/4',0);
+  assert.ok(await current.evaluate(mark=>mark.previousElementSibling?.tagName==='MARK'));
+  await page.keyboard.press('Meta+g');
+  await checkMatch('3/4',0);
+  assert.match(await current.evaluate(mark=>mark.parentElement.textContent),/另一个文本块/);
+  await page.getByRole('button',{name:'下一处匹配'}).click();
+  await checkMatch('4/4',81);
+  await page.keyboard.press('Meta+g');
+  await checkMatch('1/4',0);
+  await page.keyboard.press('Meta+Shift+g');
+  await checkMatch('4/4',81);
+  await find.dispatchEvent('compositionstart');
+  await find.fill('新查询');
+  await find.press('Enter');
+  assert.equal(await current.textContent(),'目标针');
+  await find.dispatchEvent('compositionend');
+  await checkMatch('1/1',0);
+  assert.equal(await search.inputValue(),'目标针');
+  await find.fill('前面的消息');
+  await find.press('Shift+Enter');
+  await checkMatch('80/80',80);
+  await find.fill('前面的');
+  await find.press('Enter');
+  await checkMatch('2/80',2);
+  await find.fill('不存在');
+  await page.locator('.session-find').getByText('0/0').waitFor();
+  assert.ok(await page.getByRole('button',{name:'下一处匹配'}).isDisabled());
+  await page.keyboard.press('Escape');
+  assert.equal(await find.count(),0);
+  assert.equal(await page.locator('.detail-body mark').count(),0);
+  await page.keyboard.press('Meta+f');
+  await find.fill('目标针');
+  await checkMatch('1/4',0);
+  await page.locator('.session-card-open',{hasText:'目标针·标题匹配'}).press('Enter');
+  await page.locator('.detail-title',{hasText:'目标针·标题匹配'}).waitFor();
+  assert.equal(await find.count(),0);
+  await page.getByRole('button',{name:'在会话中查找'}).click();
+  await find.fill('正文');
+  await checkMatch('1/1',0);
+  await page.keyboard.press('Escape');
+  pass('find opens only for body hits, selects individual occurrences, wraps across virtual rows and leaves the list intact');
+
+  await page.getByRole('checkbox',{name:'Markdown',exact:true}).check();
+  await page.keyboard.press('Meta+f');
+  await find.fill('redis');
+  await checkMatch('1/4',1);
+  assert.equal(await current.evaluate(mark=>mark.parentElement.tagName),'A');
+  await find.press('Enter');
+  await checkMatch('2/4',1);
+  assert.match(await current.evaluate(mark=>mark.parentElement.textContent),/https:\/\/redis.io/);
+  await find.press('Enter');
+  await checkMatch('3/4',1);
+  assert.equal(await current.evaluate(mark=>mark.parentElement.tagName),'STRONG');
+  await find.press('Enter');
+  await checkMatch('4/4',1);
+  assert.equal(await current.evaluate(mark=>mark.parentElement.tagName),'CODE');
+  await page.waitForFunction(()=>{
+    const mark=document.querySelector('pre mark[aria-current]');
+    return mark && mark.getBoundingClientRect().right <= mark.closest('pre').getBoundingClientRect().right;
+  },undefined,{timeout:2000});
+  await page.getByRole('checkbox',{name:'Markdown',exact:true}).uncheck();
+  await checkMatch('4/4',1);
+  await find.fill('长文本');
+  await checkMatch('1/3',2);
+  await find.press('Shift+Enter');
+  await checkMatch('3/3',2);
+  assert.match(await current.evaluate(mark=>mark.parentElement.textContent),/第三个长文本/);
+  await find.press('Shift+Enter');
+  await checkMatch('2/3',2);
+  await page.waitForFunction(()=>{
+    const mark=document.querySelector('#ev-2 mark[aria-current]')?.getBoundingClientRect();
+    const body=document.querySelector('.detail-body').getBoundingClientRect();
+    return mark && Math.abs(mark.top + mark.height/2 - body.top - body.height/2)<2;
+  },undefined,{timeout:3000});
+  const readingY=await page.locator('#ev-2').evaluate(el=>el.getBoundingClientRect().top);
+  await find.press('Escape');
+  assert.ok(Math.abs(await page.locator('#ev-2').evaluate(el=>el.getBoundingClientRect().top)-readingY)<2);
+  assert.ok((await page.locator('#ev-2').textContent()).includes('第二个长文本'));
+  await page.keyboard.press('Meta+f');
+  await find.fill('密');
+  await checkMatch('1/230',3);
+  await find.press('Shift+Enter');
+  await checkMatch('230/230',3);
+  assert.equal(await current.evaluate(mark=>mark.nextSibling?.textContent ?? ''),'');
+  assert.ok(await page.locator('#ev-3 mark').count()<=200);
+  await find.press('Escape');
+  pass('Markdown links, code, long fragments and dense repeated hits all reveal the selected occurrence');
+
+  // 同一会话重新读取后，保留追加前的片段。换消息或截短后应恢复为新消息的开头。
+  const reread = async action => {
+    const before = await reads();
+    await page.evaluate(action => window.__SEARCH_TEST__[action](), action);
+    await selectedCard.click();
+    await page.waitForFunction(before=>window.__SEARCH_TEST__.calls.filter(c=>c.command==='read_session').length>before,before);
+  };
+  await reread('appendLong');
+  await page.locator('#ev-2',{hasText:'第二个长文本'}).waitFor({timeout:3000});
+  await reread('insertLong');
+  await page.locator('#ev-2',{hasText:'新消息开头'}).waitFor({timeout:3000});
+  await page.keyboard.press('Meta+f');
+  await find.fill('新消息末尾');
+  await checkMatch('1/1',2);
+  await find.press('Escape');
+  await reread('shortenLong');
+  await page.locator('#ev-2',{hasText:'截短的消息'}).waitFor({timeout:3000});
+  pass('long message fragments reset on replacement and truncation');
 
   await page.locator('.sidebar-project-list .project-item',{hasText:'/tmp/one'}).click();
   await page.waitForFunction(()=>window.__SEARCH_TEST__.calls.filter(c=>c.command==='search_conversations').at(-1).args.targets.every(t=>t.projectDir==='-one'));

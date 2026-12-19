@@ -1,3 +1,4 @@
+import { insertedBeforeFirstMatch } from '../fixtures/session-search.mjs';
 import { chooseAgent } from '../helpers/agent-switcher.mjs';
 import { engine, baseURL, artifactDir } from "../helpers/browser.mjs";
 import { chromium, webkit } from "playwright";
@@ -81,11 +82,20 @@ try {
 
   await page.locator(".session-card", { hasText: "Existing Qoder session" }).click();
   await page.locator(".detail-title").waitFor();
+  await page.keyboard.press("Meta+f");
+  const firstFind = page.getByRole("textbox", { name: "在会话中查找" });
+  await firstFind.fill("conversation");
+  await page.locator(".session-find").getByText("1/1", {exact:true}).waitFor();
   before = await count();
-  await page.evaluate(() => {
-    const state = window.__AUTO_TEST__; state.rows.qoder[0].realUserCount = 8; state.rows.qoder[0].lastTs = "2026-10-19T00:00:00Z";
+  await page.evaluate(messages => {
+    const state = window.__AUTO_TEST__;
+    state.events.q1 = messages;
+    state.rows.qoder[0].realUserCount = 8; state.rows.qoder[0].lastTs = "2026-10-19T00:00:00Z";
     for (let i = 0; i < 1000; i++) state.changed();
-  });
+  }, insertedBeforeFirstMatch);
+  await page.locator(".session-find").getByText("2/2", {exact:true}).waitFor({timeout:10000});
+  assert.match(await page.locator('.msg-text:has(mark[aria-current="true"])').textContent(), /Keep the open/);
+  await firstFind.press("Escape");
   await page.waitForFunction(() => document.querySelector(".session-card")?.textContent.includes("9 条消息"), undefined, { timeout: 8000 });
   assert.equal(await count(), before + 1);
   assert.equal(await page.locator(".detail-title").textContent(), "Existing Qoder session");
@@ -174,6 +184,12 @@ try {
 
   await page.locator(".session-card", { hasText: "Live session" }).locator(".session-card-open").click();
   await page.locator(".detail-title", { hasText: "Live session" }).waitFor();
+  await page.keyboard.press("Meta+f");
+  const find = page.getByRole("textbox", { name: "在会话中查找" });
+  await find.fill("Message");
+  await page.locator(".session-find").getByText("1/198", { exact: true }).waitFor();
+  await find.press("Enter");
+  await page.locator(".session-find").getByText("2/198", { exact: true }).waitFor();
   await page.waitForFunction(() => {
     const body = document.querySelector(".detail-body"); body.scrollTop += 400; return !!document.querySelector("#ev-100");
   }, undefined, { polling: 50, timeout: 8000 });
@@ -212,7 +228,7 @@ try {
     Object.assign(live, { sizeBytes: 3000, lastTs: "2026-10-02T00:00:00Z", realUserCount: 4, assistantTextCount: 5 });
     Object.assign(touched, { sizeBytes: 2000, lastTs: "2026-10-02T00:00:00Z", realUserCount: 6 });
     rows.unshift({ ...touched, sessionId: "inserted", title: "Inserted above" });
-    s.events.live.push({ type: "user", uuid: "appended-user", message: { content: "Appended question" } },
+    s.events.live.push({ type: "user", uuid: "appended-user", message: { content: "Appended question Message" } },
       { type: "assistant", uuid: "appended", message: { content: "Appended after refresh" } });
     s.preview = new Set(["live", "f13", "inserted"]);
     s.changed();
@@ -230,6 +246,7 @@ try {
   await page.waitForFunction(count => window.__AUTO_TEST__.calls.filter(call => call.command === "read_session").length === count + 1, before);
   await page.waitForFunction(() => document.querySelector(".toc-title")?.textContent.includes("10 条提问"), undefined, { timeout: 8000 });
   assert.deepEqual(await detailPosition(), reading, "content updates keep the reading position and expanded tool");
+  assert.equal(await page.locator(".session-find [role=status]").textContent(), "2/199", "an appended match updates the total without changing the current match");
   assert.deepEqual(await listAnchor(), anchor);
   assert.equal(await payloads(), payloadCalls, "already loaded tool payloads are reused after the body is re-read");
   assert.deepEqual(await page.evaluate(() => window.__JITTER__), []);

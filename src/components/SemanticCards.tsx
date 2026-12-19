@@ -77,7 +77,7 @@ function SkillBody({ item, op }: { item: ToolItem; op: Op<"skill"> }) {
       if (!text) return [];
       return [{ label: "说明", copy: text, body: <TextPreview text={text} label="说明">{text => <>
         {op.path && <div className="skill-path" title={op.path}><UiIcon icon={Folder} size={12} />{shortPath(op.path)}</div>}
-        <div className="skill-doc"><MessageText text={text} query="" markdown={markdown} fallback={<pre className="code">{text}</pre>} /></div>
+        <div className="skill-doc"><MessageText text={text} markdown={markdown} fallback={<pre className="code">{text}</pre>} /></div>
       </>}</TextPreview> }];
     },
   }} />;

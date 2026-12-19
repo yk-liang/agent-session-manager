@@ -419,8 +419,6 @@
   font-weight: 600;
 }
 
-.event-group.search-target .msg { outline: 1px solid var(--accent); outline-offset: 3px; }
-
 .session-card-path {
   grid-column: 1 / -1;
   display: flex;

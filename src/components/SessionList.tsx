@@ -306,7 +306,8 @@ export default function SessionList({
                     </label>
                   ) : (
                     <>
-                      <button type="button" className="session-card-open" aria-description={forkLabel} onClick={() => onSelect(s)} disabled={disabled}>
+                      <button type="button" className="session-card-open" aria-current={selectedSessionKey === key || undefined}
+                        aria-description={forkLabel} onClick={() => onSelect(s)} disabled={disabled}>
                         {body}
                       </button>
                       {rowAgent && <SessionActions host={host} agent={rowAgent} session={s} onRequestDelete={onRequestDelete}

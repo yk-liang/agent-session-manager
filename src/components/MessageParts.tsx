@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { matchRanges } from "../conversationText";
+import { fragmentHighlights, type BlockMatches, type SessionMatch } from "../sessionFind";
 import { attachmentLabel } from "../sessionContent";
 import type { ContentBlock } from "../types";
 import MessageText from "./MessageText";
@@ -18,21 +18,33 @@ export function Attachment({ block }: { block: ContentBlock }) {
   return src ? <img className="message-image" src={src} alt={label} loading="lazy" /> : <span className="message-attachment">{label}</span>;
 }
 
-/** 长文本先显示一段，搜索命中在后文时从命中处附近开始。 */
-export function LongText({ text, query = "", code = false, markdown = false }: { text: string; query?: string; code?: boolean; markdown?: boolean }) {
-  const [extra, setExtra] = useState(0);
-  const [showEarlier, setShowEarlier] = useState(false);
-  const initialLimit = 1500;
-  const match = useMemo(() => text.length > 3000 && query ? matchRanges(text, query, 1)[0] : undefined, [text, query]);
-  const offset = match && match[1] > initialLimit ? Math.max(0, match[0] - 400) : 0;
-  const start = showEarlier ? 0 : offset;
-  const end = text.length <= 3000 ? text.length : Math.max(offset + initialLimit, match?.[1] ?? 0) + extra;
+const FRAGMENT_LENGTH = 1500;
+
+/** 仅在目标超出当前片段时换段，关闭查找后保留正在阅读的片段。 */
+export function LongText({ text, matches, current, code = false, markdown = false }: {
+  text: string;
+  matches?: BlockMatches;
+  current?: SessionMatch;
+  code?: boolean;
+  markdown?: boolean;
+}) {
+  const [fragment, setFragment] = useState({ start: 0, end: FRAGMENT_LENGTH });
+  // 日志被重写或截短时，旧片段可能已完全越界。
+  if (fragment.start > 0 && fragment.start >= text.length) setFragment({ start: 0, end: FRAGMENT_LENGTH });
+  const start = text.length <= 3000 ? 0 : fragment.start;
+  const end = text.length <= 3000 ? text.length : fragment.end;
+  if (current && (current.start < start || current.end > end)) {
+    const offset = current.end > FRAGMENT_LENGTH ? Math.max(0, current.start - 400) : 0;
+    setFragment({ start: offset, end: Math.max(offset + FRAGMENT_LENGTH, current.end) });
+  }
   const displayed = (start > 0 ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+  const highlights = useMemo(() => matches && fragmentHighlights(matches, start, end, current),
+    [matches, start, end, current]);
   return <>
-    {start > 0 && <button type="button" className="content-action btn-ghost btn-sm" onClick={() => setShowEarlier(true)}>显示前文</button>}
-    <MessageText text={displayed} query={query} markdown={markdown}
+    {start > 0 && <button type="button" className="content-action btn-ghost btn-sm" onClick={() => setFragment({ start: 0, end })}>显示前文</button>}
+    <MessageText text={displayed} highlights={highlights} markdown={markdown}
       fallback={code ? <pre className="code">{displayed}</pre> : undefined} />
     {end < text.length && <button type="button" className="content-expand btn-sm"
-      onClick={() => setExtra(value => value + 15000)}>显示更多</button>}
+      onClick={() => setFragment({ start, end: end + 15000 })}>显示更多</button>}
   </>;
 }

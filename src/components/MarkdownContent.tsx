@@ -3,10 +3,10 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { canRenderMarkdown, externalMarkdownLink, highlightMarkdown } from "../markdown";
-import HighlightedText from "./HighlightedText";
+import type { Highlight } from "../conversationText";
 
-export default function MarkdownContent({ text, query, fallback }: { text: string; query: string; fallback?: ReactNode }) {
-  const rendered = useMemo(() => canRenderMarkdown(text, query), [text, query]);
+export default function MarkdownContent({ text, highlights, fallback }: { text: string; highlights?: Highlight[]; fallback: ReactNode }) {
+  const rendered = useMemo(() => canRenderMarkdown(text), [text]);
   const [linkError, setLinkError] = useState("");
   const components = useMemo<Components>(() => {
     const follow = (event: MouseEvent<HTMLAnchorElement>, href: string) => {
@@ -32,9 +32,9 @@ export default function MarkdownContent({ text, query, fallback }: { text: strin
       table: ({ children }) => <div className="markdown-table"><table>{children}</table></div>,
     };
   }, []);
-  if (!rendered) return <>{fallback ?? <HighlightedText text={text} query={query} />}</>;
-  return <div className="markdown-body">
-    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[highlightMarkdown, { query }]]} components={components}>{text}</Markdown>
+  if (!rendered) return fallback;
+  return <>
+    <Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[[highlightMarkdown, { text, highlights }]]} components={components}>{text}</Markdown>
     {linkError && <span className="markdown-link-error" role="alert">{linkError}</span>}
-  </div>;
+  </>;
 }

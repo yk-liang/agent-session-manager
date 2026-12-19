@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, type MouseEvent } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useReducer, useRef, type MouseEvent } from "react";
 import { ArrowDown, ChevronDown, GitBranch } from "lucide-react";
 import CopyButton from "./CopyButton";
 import { CheckboxField } from "./Checkbox";
@@ -11,7 +11,7 @@ import { DetailState } from "./DetailState";
 import { EventView } from "./SessionEvent";
 import { DEFAULT_VISIBILITY, rowEndsWithMessage, sessionContent, visibleSegments, type SessionReading, type VisibleRow } from "../sessionContent";
 import { useUiPreference } from "../useUiPreference";
-import { eventMatches, eventTextParts } from "../conversationText";
+import { useSessionFind } from "./SessionFind";
 import type { AgentInfo, ConversationSearchTarget, HostId, SessionDetail as Detail, SessionMeta } from "../types";
 import { displaySessionId, formatLocalDateTime, formatMessageTimestamp, sessionForkLabel, sessionKey } from "../utils";
 import { historicalModels } from "../models";
@@ -64,23 +64,6 @@ export default memo(function SessionDetailView({ host, detail, reading, agent, o
   const models = useMemo(() => historicalModels(detail.events), [detail.events]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  // 正文搜索不含继承的上下文：命中序号从子会话自己的事件算起，也只在这些事件中查找。
-  const hitIndex = useMemo(() => {
-    if (!searchTarget) return -1;
-    const matches = (index: number) => !!detail.events[index] && eventMatches(detail.events[index], searchTarget.query);
-    const find = (predicate: (index: number) => boolean) => {
-      for (let index = inherited; index < detail.events.length; index++) if (predicate(index)) return index;
-      return -1;
-    };
-    const byId = searchTarget.eventId ? find(index => detail.events[index].uuid === searchTarget.eventId) : -1;
-    if (matches(byId)) return byId;
-    const anchor = searchTarget.snippet.replace(/^…|…$/g, "");
-    const anchored = (index: number) => matches(index) && eventTextParts(detail.events[index]).some((text) => text.includes(anchor));
-    if (anchored(searchTarget.eventIndex + inherited)) return searchTarget.eventIndex + inherited;
-    const bySnippet = find(anchored);
-    return bySnippet >= 0 ? bySnippet : find(matches);
-  }, [detail.events, inherited, searchTarget]);
-
   const state = useMemo(() => ({ ...reading, host, markdown: renderMarkdown, cwd: meta.cwd, onCopyError: reportCopyError }),
     [reading, host, renderMarkdown, meta.cwd, reportCopyError]);
   const segments = useMemo(() => visibility === DEFAULT_VISIBILITY ? content.visible
@@ -133,7 +116,20 @@ export default memo(function SessionDetailView({ host, detail, reading, agent, o
   const virtual = useVirtualizer({ count: items.length, getScrollElement: () => bodyRef.current,
     estimateSize: () => 120, overscan: 5, getItemKey: itemKey, gap: 8, useAnimationFrameWithResizeObserver: true });
   const { position, jumpTo, jumpToBottom } = useConversationScroll(key, entries, heads, virtual, bodyRef, contentRef);
+  const find = useSessionFind(content, searchTarget, renderMarkdown, jumpTo, toast);
+  const hitIndex = find.current?.eventIndex;
   const outline = useSessionOutline(entries, key, position, jumpTo, fork);
+  // 浮栏只在正文开头占用留白。已向下滚动时，抵消开关浮栏造成的位移。
+  const previousPadding = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const padding = parseFloat(getComputedStyle(body).paddingTop);
+    if (previousPadding.current !== null && body.scrollTop > 0 && (find.open || !position.atBottom)) {
+      body.scrollTop += padding - previousPadding.current;
+    }
+    previousPadding.current = padding;
+  }, [find.open]);
   useLayoutEffect(() => {
     const options = forkJump.current;
     if (!options || !fork) return;
@@ -157,20 +153,11 @@ export default memo(function SessionDetailView({ host, detail, reading, agent, o
     bodyRef.current?.querySelectorAll<HTMLElement>(".event-group[data-index]").forEach((row) => {
       virtual.resizeItem(Number(row.dataset.index), row.getBoundingClientRect().height);
     });
-    if (!searchTarget) {
+    if (hitIndex === undefined) {
       const position = items.findIndex(item => item.key === anchor);
       if (position >= 0) virtual.scrollToIndex(position, { align: "start" });
     }
-  }, [renderMarkdown, virtual, items, searchTarget]);
-  // 正文刷新只更新定位数据，避免把读者拉回搜索命中处。
-  const latestHit = useRef({ hitIndex, jumpTo });
-  useLayoutEffect(() => { latestHit.current = { hitIndex, jumpTo }; }, [hitIndex, jumpTo]);
-  useEffect(() => {
-    if (!searchTarget) return;
-    const { hitIndex, jumpTo } = latestHit.current;
-    if (hitIndex < 0) { toast("会话内容已变化，请重新搜索。", true); return; }
-    jumpTo(hitIndex, { match: true });
-  }, [searchTarget, toast, renderMarkdown]);
+  }, [renderMarkdown, virtual, items, hitIndex]);
 
   return (
     <DetailState.Provider value={state}><div className="detail" onKeyDown={outline.onKeyDown}>
@@ -187,6 +174,7 @@ export default memo(function SessionDetailView({ host, detail, reading, agent, o
             {formatLocalDateTime(meta.lastTs)}
           </time>}
           <div className="detail-meta-actions">
+            {find.trigger}
             {outline.trigger}
             <SessionInfo key={`info:${key}`} meta={meta} agentName={agent.displayName} models={models} onCopyError={reportCopyError} />
           </div>
@@ -212,6 +200,7 @@ export default memo(function SessionDetailView({ host, detail, reading, agent, o
       {detail.warnings?.length ? <ReadDiagnostics className="detail-warnings" title="部分会话内容无法读取" errors={detail.warnings} retry={onRetryRead} /> : null}
       <div className="detail-content">
         <div className="detail-conversation">
+          {find.bar}
           <div className="detail-body" ref={bodyRef} tabIndex={-1}>
             <div className="virtual-events" ref={contentRef} style={{ height: virtual.getTotalSize() }}>
               {virtual.getVirtualItems().map((row) => {
@@ -244,7 +233,8 @@ export default memo(function SessionDetailView({ host, detail, reading, agent, o
                     rows={groups[row.index]}
                     visibility={visibility}
                     renderMarkdown={renderMarkdown}
-                    highlightQuery={i === hitIndex ? searchTarget?.query : undefined}
+                    highlights={find.byBlock}
+                    current={i === hitIndex ? find.current : undefined}
                   />
                 </div>;
               })}

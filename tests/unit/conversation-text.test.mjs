@@ -2,19 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_VISIBILITY, sessionRows, rowVisible, toolDescription, visibleSessionRows } from '../../src/sessionContent.ts';
 import { activityItems, commandOutcome, itemStatus, resultStatus, skipped } from '../../src/activity.ts';
-import { eventTextParts, eventMatches, matchRanges } from '../../src/conversationText.ts';
+import { findSessionMatches } from '../../src/sessionFind.ts';
+import { matchRanges } from '../../src/conversationText.ts';
 
 test('only normalized dialogue is searched; literal instruction markup is preserved', () => {
   const quote = '<system-reminder>quoted instructions</system-reminder>';
   const event = { type: 'assistant', message: { content: [null, { type: 'text', text: 12 }, { type: 'thinking', thinking: 'hidden' }, { type: 'tool_result', content: 'hidden' }, { type: 'text', text: quote }] } };
-  assert.deepEqual(eventTextParts(event), [quote]);
-  assert.equal(eventMatches(event, 'hidden'), false);
-  assert.equal(eventMatches(event, 'quoted instructions'), true);
-  assert.deepEqual(eventTextParts({type:'user',isMeta:true,message:{content:'hidden'}}), []);
-  assert.deepEqual(eventTextParts({type:'context',message:{role:'user',content:'hidden runtime context'}}), []);
-  assert.equal(eventMatches({type:'context',message:{role:'developer',content:'hidden runtime context'}}, 'runtime'), false);
-  const file = { type: 'user', message: { content: [{ type: 'file', filename: 'attachment.png' }] } };
-  assert.deepEqual(eventTextParts(file), []);
+  const file = {type:'user',message:{content:[{type:'file',filename:'attachment.png'}]}};
+  const rows = sessionRows([
+    event, file, {type:'user',isMeta:true,message:{content:'hidden'}},
+    {type:'context',message:{role:'user',content:'hidden runtime context'}},
+    {type:'context',message:{role:'developer',content:'hidden runtime context'}},
+  ]);
+  const count = query => findSessionMatches({rows, inherited: 0}, query).total;
+  assert.equal(count(quote), 1);
+  assert.equal(count('quoted instructions'), 1);
+  assert.equal(count('hidden'), 0);
+  assert.equal(count('runtime'), 0);
+  assert.equal(count('attachment.png'), 0);
   assert.equal(rowVisible(sessionRows([file])[0], { tool: false, thinking: false, context: false }), true);
 });
 
@@ -26,7 +31,11 @@ test('literal matching keeps Unicode and original case ranges intact', () => {
   assert.deepEqual(matchRanges(text, '😀'), [[0,2]]);
   assert.deepEqual(matchRanges(text, '[x].*'), [[8,13]]);
   assert.deepEqual(matchRanges(text, '  '), []);
+  assert.deepEqual(matchRanges('测试测试', '测试'), [[0,2], [2,4]]);
+  assert.deepEqual(matchRanges('İİ', 'i'), [[0,1], [1,2]]);
+  assert.deepEqual(matchRanges('ΟΣ', 'σ'), [[1,2]]);
   assert.equal(matchRanges('a '.repeat(1000), 'a').length, 200);
+  assert.equal(matchRanges('a'.repeat(205), 'a', Infinity).length, 205);
 });
 
 

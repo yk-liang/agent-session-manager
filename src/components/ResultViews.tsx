@@ -154,7 +154,7 @@ function sources(content: unknown) {
 
 function markdownView(label: string, text: string): View {
   return { label, copy: text, body: <TextPreview label={label} text={text}>{text =>
-    <MessageText text={text} query="" markdown fallback={<pre className="code">{text}</pre>} />
+    <MessageText text={text} markdown fallback={<pre className="code">{text}</pre>} />
   }</TextPreview> };
 }
 

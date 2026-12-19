@@ -1,71 +1,54 @@
-import type { SessionEvent } from "./types";
-import { isMessageEvent } from "./sessionContent.ts";
+export type Highlight = { start: number; end: number; active?: boolean };
 
-export function eventTextParts(event: SessionEvent): string[] {
-  if (!isMessageEvent(event)) return [];
-  const content = event.message?.content;
-  const parts =
-    typeof content === "string"
-      ? [content]
-      : Array.isArray(content)
-        ? content.flatMap((part) =>
-            part && part.type === "text" && typeof part.text === "string"
-              ? [part.text]
-              : [],
-          )
-        : [];
-  return parts.map((text) => text.trim()).filter(Boolean);
-}
+/** 单个文本片段的渲染预算，查找计数不受此限制。 */
+export const MAX_HIGHLIGHTS = 200;
+const EMPTY = new Uint32Array();
 
 function foldCase(text: string): string {
-  let folded = "";
-  for (const char of text) folded += char.toLowerCase();
-  return folded;
+  // 与后端逐字符小写一致，避免整串转换时词尾的 Σ 变成 ς。
+  return text.replace(/Σ/g, "σ").toLowerCase();
 }
 
-/** 返回原文的 UTF-16 范围；大小写折叠变长及 emoji 都不会切坏高亮字符。 */
-export function matchRanges(
-  text: string,
-  query: string,
-  limit = 200,
-): [number, number][] {
+/** 按原文 UTF-16 起止位置成对存储，避免高频字符产生大量临时数组和匹配对象。 */
+export function matchOffsets(text: string, query: string, limit = Infinity): Uint32Array {
   const needle = foldCase(query.trim());
-  if (!needle) return [];
+  if (!needle || limit <= 0) return EMPTY;
   const folded = foldCase(text);
-  const matches: [number, number][] = [];
-  let cursor = 0;
-  while (matches.length < limit) {
-    const start = folded.indexOf(needle, cursor);
-    if (start < 0) break;
-    matches.push([start, start + needle.length]);
-    cursor = start + needle.length;
-  }
-  const ranges: [number, number][] = [];
-  let foldedOffset = 0,
-    sourceOffset = 0,
-    current = 0,
-    sourceStart = -1;
-  for (const char of text) {
-    if (current === matches.length) break;
-    const next = foldedOffset + char.toLowerCase().length;
-    while (current < matches.length && matches[current][0] < next) {
-      if (sourceStart < 0) sourceStart = sourceOffset;
-      if (matches[current][1] > next) break;
-      const end = sourceOffset + char.length;
-      const previous = ranges[ranges.length - 1];
-      if (previous && previous[1] >= sourceStart) previous[1] = end;
-      else ranges.push([sourceStart, end]);
-      sourceStart = -1;
-      current++;
+  let start = folded.indexOf(needle);
+  if (start < 0) return EMPTY;
+  let offsets = new Uint32Array(8);
+  let length = 0;
+  while (start >= 0 && length < limit * 2) {
+    if (length === offsets.length) {
+      const larger = new Uint32Array(length * 2);
+      larger.set(offsets);
+      offsets = larger;
     }
-    foldedOffset = next;
-    sourceOffset += char.length;
+    offsets[length++] = start;
+    offsets[length++] = start + needle.length;
+    start = folded.indexOf(needle, start + needle.length);
   }
-  return ranges;
+  const result = offsets.subarray(0, length);
+  if (folded.length !== text.length) restoreSourceOffsets(text, result);
+  return result;
 }
 
-export function eventMatches(event: SessionEvent, query: string): boolean {
-  return eventTextParts(event).some(
-    (text) => matchRanges(text, query, 1).length > 0,
-  );
+// 小写转换可能把一个字符扩展成多个字符。起点向前、终点向后对齐原字符边界。
+function restoreSourceOffsets(text: string, offsets: Uint32Array) {
+  let folded = 0, source = 0, index = 0;
+  for (const char of text) {
+    folded += char.toLowerCase().length;
+    if (index % 2 === 0 && offsets[index] < folded) offsets[index++] = source;
+    source += char.length;
+    if (index % 2 === 1 && offsets[index] <= folded) offsets[index++] = source;
+    if (index === offsets.length) break;
+  }
+}
+
+/** 列表摘要只为实际展示的命中构造区间。 */
+export function matchRanges(text: string, query: string, limit = MAX_HIGHLIGHTS): [number, number][] {
+  const offsets = matchOffsets(text, query, limit);
+  const ranges: [number, number][] = [];
+  for (let i = 0; i < offsets.length; i += 2) ranges.push([offsets[i], offsets[i + 1]]);
+  return ranges;
 }

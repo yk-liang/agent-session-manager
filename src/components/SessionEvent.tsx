@@ -3,6 +3,7 @@ import { FileText, Lock } from "lucide-react";
 import { AGENT_KINDS, agentTaskName, messageBlockText, visibleBlockKind, type SessionBlock, type SessionRow, type Visibility } from "../sessionContent";
 import type { AgentEnvelope, SessionEvent } from "../types";
 import { formatMessageTimestamp } from "../utils";
+import type { BlockMatches, SessionMatch } from "../sessionFind";
 import { ActivityList } from "./ActivityCards";
 import Collapsible from "./Collapsible";
 import CopyButton from "./CopyButton";
@@ -10,12 +11,13 @@ import { DetailState } from "./DetailState";
 import { Attachment, LongText } from "./MessageParts";
 import UiIcon from "./UiIcon";
 
-function MessageBubble({ role, timestamp, blocks, markdown, query, head }: {
+type Highlights = { highlights: ReadonlyMap<string, BlockMatches>; current?: SessionMatch };
+
+function MessageBubble({ role, timestamp, blocks, markdown, highlights, current, head }: Highlights & {
   role: SessionEvent["type"];
   timestamp?: string;
   blocks: SessionBlock[];
   markdown: boolean;
-  query: string;
   head?: ReactNode;
 }) {
   const { onCopyError } = useContext(DetailState);
@@ -23,7 +25,10 @@ function MessageBubble({ role, timestamp, blocks, markdown, query, head }: {
   const copyText = blocks.flatMap(({ content }) => messageBlockText(content) ?? []).join("\n\n");
   return <div className={`message ${role}`}>
     <div className={`msg ${role}`}>{head}{blocks.map(({ key, content }) => content.type === "text"
-      ? <div key={key} className="msg-text"><LongText text={content.text?.trim() ?? ""} query={query} markdown={markdown} /></div>
+      ? <div key={key} className="msg-text">
+        <LongText text={content.text?.trim() ?? ""} markdown={markdown}
+          matches={highlights.get(key)} current={current?.blockKey === key ? current : undefined} />
+      </div>
       : <Attachment key={key} block={content} />)}</div>
     <div className="message-actions">
       {time && <time dateTime={timestamp}>{time}</time>}
@@ -45,12 +50,11 @@ function AgentHead({ agent }: { agent: AgentEnvelope }) {
 }
 
 /** 首行之后的事件只含工具和思考，与首行末尾的活动连成一段渲染。 */
-export const EventView = memo(function EventView({ index, rows, visibility, renderMarkdown, highlightQuery = "" }: {
+export const EventView = memo(function EventView({ index, rows, visibility, renderMarkdown, highlights, current }: Highlights & {
   index: number;
   rows: SessionRow[];
   visibility: Visibility;
   renderMarkdown: boolean;
-  highlightQuery?: string;
 }) {
   const [{ event }] = rows;
   if (event.type === "context") {
@@ -72,8 +76,8 @@ export const EventView = memo(function EventView({ index, rows, visibility, rend
     return text ? <div className="system-line">{text}</div> : null;
   }
   if (event.type === "agent" && event.agent) {
-    return <MessageBubble role="agent" timestamp={event.timestamp} blocks={rows[0].blocks} markdown={renderMarkdown}
-      query={highlightQuery} head={<AgentHead agent={event.agent} />} />;
+    return <MessageBubble key={event.uuid ?? event.timestamp} role="agent" timestamp={event.timestamp} blocks={rows[0].blocks} markdown={renderMarkdown}
+      highlights={highlights} current={current} head={<AgentHead agent={event.agent} />} />;
   }
 
   const parts: ReactNode[] = [];
@@ -87,8 +91,8 @@ export const EventView = memo(function EventView({ index, rows, visibility, rend
     let message: SessionBlock[] = [];
     const flushMessage = () => {
       if (!message.length) return;
-      parts.push(<MessageBubble key={message[0].key} role={event.type} timestamp={event.timestamp}
-        blocks={message} markdown={renderMarkdown} query={highlightQuery} />);
+      parts.push(<MessageBubble key={`${event.uuid ?? event.timestamp ?? ""}:${message[0].key}`} role={event.type} timestamp={event.timestamp}
+        blocks={message} markdown={renderMarkdown} highlights={highlights} current={current} />);
       message = [];
     };
     for (const part of blocks) {

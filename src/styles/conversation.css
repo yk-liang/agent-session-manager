@@ -125,6 +125,34 @@
 
 .detail-conversation { flex: 1; display: flex; min-width: 0; }
 
+.session-find {
+  position: absolute;
+  z-index: 2;
+  top: 6px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: min(336px, calc(100% - 24px));
+  padding: 5px;
+  border: 1px solid var(--border-raised);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-popover);
+}
+.session-find input { flex: 1; }
+.session-find [role="status"] {
+  min-width: 4ch;
+  margin-inline: 6px;
+  text-align: center;
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+
+.detail-body .search-highlight { font-weight: inherit; background: #ffe2a3; }
+.detail-body .search-highlight[aria-current] { background: #ff9838; outline: 1px solid #ffb66b; }
+
 .detail-body {
   flex: 1;
   min-width: 0;
@@ -133,6 +161,9 @@
   padding: 16px;
   user-select: text;
 }
+
+/* 给首条消息留出浮栏高度，避免滚到顶仍然遮住当前匹配。 */
+.session-find + .detail-body { padding-top: 54px; }
 
 .detail-jump-bottom {
   position: absolute;

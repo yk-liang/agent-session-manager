@@ -99,7 +99,7 @@ export function useConversationScroll(
     if (!viewport || rowIndex < 0) return;
     cancelJump();
     if (!match) anchor.current = { index };
-    virtual.scrollToIndex(rowIndex, { align: "start" });
+    if (!match || !document.getElementById(`ev-${index}`)) virtual.scrollToIndex(rowIndex, { align: "start" });
     track();
 
     // 等待虚拟行与搜索高亮挂载，再在正文滚动区内精确定位。
@@ -113,14 +113,25 @@ export function useConversationScroll(
       }
       virtual.cancelScroll();
       if (row) {
-        const mark = match ? row.querySelector("mark.search-highlight") : null;
+        const mark = match ? row.querySelector('mark.search-highlight[aria-current="true"]') : null;
+        // 关闭查找或改词后，上一轮尚未完成的定位不能把视口拉回行首。
+        if (match && !mark) return;
         const rect = (mark ?? row).getBoundingClientRect();
+        const scroller = mark?.closest<HTMLElement>("pre, .markdown-table");
+        if (scroller) {
+          const bounds = scroller.getBoundingClientRect();
+          if (rect.left < bounds.left || rect.right > bounds.right) {
+            scroller.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
+          }
+        }
         const inset = mark ? (viewport.clientHeight - rect.height) / 2 : offset ?? parseFloat(getComputedStyle(viewport).paddingTop);
         viewport.scrollTop += rect.top - viewport.getBoundingClientRect().top - inset;
         if (focus) row.focus({ preventScroll: true });
-        row.classList.remove("flash");
-        void row.offsetWidth;
-        row.classList.add("flash");
+        if (!match) {
+          row.classList.remove("flash");
+          void row.offsetWidth;
+          row.classList.add("flash");
+        }
         if (anchor.current) anchor.current.offset = viewport.scrollTop;
       } else {
         anchor.current = null;

@@ -41,10 +41,6 @@ const NO_AGENTS: AgentInfo[] = [];
 // 目录预览的文件时间与最终统计口径不同。
 const sessionContentStamp = (session: SessionMeta) => `${session.sizeBytes ?? ""}|${session.lastTs ?? ""}`;
 
-const sameSearchTarget = (a: ConversationSearchTarget | null, b: ConversationSearchTarget | null) =>
-  a === b || !!a && !!b && a.query === b.query && a.eventIndex === b.eventIndex
-    && a.eventId === b.eventId && a.snippet === b.snippet && a.role === b.role;
-
 type SessionOperation =
   | { kind: "confirmDelete"; request: SessionDeletion }
   | { kind: "previewEmpty"; agent: AgentInfo; project: string | null; scopeLabel: string }
@@ -215,6 +211,7 @@ export default function App() {
   const changeSearch = (next: string) => {
     if (sessionActionsBusy || mutationRunning.current) return;
     clearBatchSelection();
+    if (next.trim() !== search.trim()) setSearchTarget(null);
     setSearch(next);
   };
 
@@ -388,8 +385,8 @@ export default function App() {
         if (page === "usage" && s.statsPending && isEmptySession(d.meta)) {
           setRequestReveal(current => ({ ...current, includeEmpty: true }));
         }
-        // 保持定位对象稳定，避免刷新时跳回命中处。
-        setSearchTarget(current => keep && sameSearchTarget(current, target) ? current : target);
+        // 主动重选同一条搜索结果时也重新定位。后台刷新走上面的 refresh 分支。
+        setSearchTarget(target);
       }
       setLoadedSession(current => ({
         detail: d,
@@ -717,6 +714,7 @@ export default function App() {
             : <UsagePanel key={JSON.stringify(activeHost)} host={activeHost} agents={agents} agent={usageAgent} connectionId={connectionId} onRequestCounts={setRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />
         ) : selectedDetail && detailAgent && loadedSession ? (
           <SessionDetailView
+            key={selectedSessionKey}
             host={activeHost}
             detail={selectedDetail}
             reading={loadedSession.reading}

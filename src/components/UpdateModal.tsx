@@ -133,7 +133,7 @@ export default function UpdateModal({
         </div>
 
         <div className="update-notes" aria-label="更新说明">
-          <MessageText text={info.notes.trim() || "本次发布未附带详细说明，可前往 GitHub 发布页查看变更记录。"} query="" markdown />
+          <MessageText text={info.notes.trim() || "本次发布未附带详细说明，可前往 GitHub 发布页查看变更记录。"} markdown />
         </div>
 
         {!eligibility.canInAppUpdate && eligibility.message && (

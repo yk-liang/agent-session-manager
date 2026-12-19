@@ -7,21 +7,53 @@ test('real Markdown is recognized while plain text, raw JSON and tags retain the
   for(const text of ['纯文本\n保留换行','第一段\n\n第二段','mode_id_abc_def','<environment_context>test</environment_context>','{"value":"**literal**"}','["**literal**"]','2026-10-19 [INFO] no format','https://example.com/path','联系 user@example.com','[ref]: https://example.com']) assert.equal(canRenderMarkdown(text),false,text);
 });
 
-test('searching Markdown syntax or hidden link addresses falls back to the searchable source',()=>{
-  assert.equal(canRenderMarkdown('**目标**','目标'),true);
-  assert.equal(canRenderMarkdown('**目标**','**目标**'),false);
-  assert.equal(canRenderMarkdown('[参考](https://example.com/private-path)','private-path'),false);
-  assert.equal(canRenderMarkdown('```rust\nconst needle=1\n```','needle'),true);
+test('only an active match in hidden markup or an address forces plain text',()=>{
+  const text='[目标](https://目标) **目标**';
+  const node=(value,start,end)=>({type:'text',value,position:{start:{offset:start},end:{offset:end}}});
+  const render=active=>{
+    const tree={type:'root',children:[
+      {type:'element',tagName:'a',properties:{href:'https://目标'},children:[node('目标',1,3)]},
+      {type:'element',tagName:'strong',children:[node('目标',19,21)]},
+    ]};
+    const highlights=[1,13,19].map(start=>({start,end:start+2,active:start===active}));
+    highlightMarkdown({text,highlights})(tree);
+    return tree.children;
+  };
+  const [body]=render(19);
+  assert.equal(body.children[0].properties.href,'https://目标');
+  assert.equal(body.children[0].children[0].tagName,'mark');
+  assert.equal(body.children[0].children[0].properties.ariaCurrent,undefined);
+  assert.equal(body.children[1].children[0].properties.ariaCurrent,'true');
+  const plain=render(13);
+  assert.equal(plain.map(n=>n.value??n.children[0].value).join(''),text);
+  assert.equal(plain[3].properties.ariaCurrent,'true');
 });
 
-test('highlighting inserts text-safe Unicode marks into rendered nodes without changing URLs or code',()=>{
-  const tree={type:'root',children:[{type:'element',tagName:'a',properties:{href:'https://example.com/目标针'},children:[{type:'text',value:'前文 😀 目标针 后文'}]},{type:'element',tagName:'code',children:[{type:'text',value:'目标针'}]}]};
-  highlightMarkdown({query:'目标针'})(tree);
-  assert.equal(tree.children[0].properties.href,'https://example.com/目标针');
-  assert.equal(tree.children[0].children[1].tagName,'mark');
-  assert.equal(tree.children[0].children[1].children[0].value,'目标针');
-  assert.equal(tree.children[1].children[0].tagName,'mark');
+test('code highlights skip the fence language and retain Unicode source positions',()=>{
+  const text='```go\n😀go\n```';
+  const tree={type:'root',children:[{type:'element',tagName:'code',position:{start:{offset:0},end:{offset:text.length}},
+    children:[{type:'text',value:'😀go\n'}]}]};
+  highlightMarkdown({text,highlights:[{start:3,end:5},{start:8,end:10,active:true}]})(tree);
+  const code=tree.children[0].children[0];
+  assert.equal(code.children[0].value,'😀');
+  assert.equal(code.children[1].children[0].value,'go');
+  assert.equal(code.children[1].properties.ariaCurrent,'true');
+});
+
+test('external links only open safe schemes',()=>{
   assert.equal(externalMarkdownLink('javascript:alert(1)'),false);
   assert.equal(externalMarkdownLink('file:///etc/passwd'),false);
   assert.equal(externalMarkdownLink('https://example.com'),true);
+});
+
+test('a literal backtick in inline code maps to its content rather than the delimiter',()=>{
+  const text='`` ` ``';
+  const render=start=>{
+    const tree={type:'root',children:[{type:'element',tagName:'code',position:{start:{offset:0},end:{offset:text.length}},
+      children:[{type:'text',value:'`'}]}]};
+    highlightMarkdown({text,highlights:[{start,end:start+1,active:true}]})(tree);
+    return tree.children[0];
+  };
+  assert.equal(render(0).tagName,'mark');
+  assert.equal(render(3).children[0].children[0].tagName,'mark');
 });
