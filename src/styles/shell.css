@@ -332,3 +332,11 @@ body.resizing-panels * {
 }
 
 .toast.error { border-color: var(--danger); color: var(--danger); }
+
+.toast.toast-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  pointer-events: none;
+}

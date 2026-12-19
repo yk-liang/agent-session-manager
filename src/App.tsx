@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { LoaderCircle } from "lucide-react";
 import Sidebar, { type Page } from "./components/Sidebar";
 import ProjectList from "./components/ProjectList";
 import HostSwitcher from "./components/HostSwitcher";
@@ -19,6 +20,8 @@ import type { RequestEvent } from "./usage/types";
 import ConfirmDialog from "./components/ConfirmDialog";
 import ResizableLayout from "./components/ResizableLayout";
 import ReadDiagnostics from "./components/ReadDiagnostics";
+import SettingsModal from "./components/SettingsModal";
+import UiIcon from "./components/UiIcon";
 import UpdateModal from "./components/UpdateModal";
 import * as api from "./api";
 import { useAppUpdater } from "./useAppUpdater";
@@ -107,27 +110,8 @@ export default function App() {
     setConfigActivity((current) => current.dirty === activity.dirty && current.busy === activity.busy ? current : activity);
   }, []);
 
-  const updaterInstallingRef = useRef(false);
-  useEffect(() => {
-    if (isTauri()) void api.setConfigGuard(configActivity).catch(() => showToast("暂时无法检查未保存的配置。", true));
-  }, [configActivity, showToast]);
-
-  useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (updaterInstallingRef.current || deleting.current || configActivityRef.current.dirty || configActivityRef.current.busy) {
-        event.preventDefault(); event.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", beforeUnload);
-    const unlisten = isTauri() ? listen("config-exit-requested", () => {
-      if (updaterInstallingRef.current || deleting.current) return;
-      const activity = configActivityRef.current;
-      if (activity.busy) { showToast("配置操作仍在进行，请稍后退出。", true); return; }
-      const exit = () => { void api.confirmConfigExit().catch((e) => showToast(String(e), true)); };
-      if (activity.dirty) setConfigNavigation({ label: "退出应用", action: exit }); else exit();
-    }) : null;
-    return () => { window.removeEventListener("beforeunload", beforeUnload); void unlisten?.then((off) => off()); };
-  }, [showToast]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
 
   const protectConfig = useCallback((action: () => void, label: string) => {
     const activity = configActivityRef.current;
@@ -139,10 +123,56 @@ export default function App() {
   const updater = useAppUpdater({
     blockedBySessionAction: sessionActionsBusy,
     configActivity,
+    settingsOpen,
+    closeSettings,
     protectConfig,
     showToast,
   });
-  updaterInstallingRef.current = updater.installing;
+
+  const openSettingsFromMenu = useEffectEvent(() => {
+    if (!sessionActionsBusy && !configActivity.busy && !updater.installing && !document.querySelector('[aria-modal="true"]')) {
+      setSettingsOpen(true);
+    }
+  });
+  const openSettingsFromTerminal = useCallback(() => {
+    if (!sessionActionsBusy && !configActivityRef.current.busy && !updater.installing) {
+      setSettingsOpen(true);
+    }
+  }, [sessionActionsBusy, updater.installing]);
+
+  const handleBeforeUnload = useEffectEvent((event: BeforeUnloadEvent) => {
+    if (updater.installing || deleting.current || configActivity.dirty || configActivity.busy) {
+      event.preventDefault(); event.returnValue = "";
+    }
+  });
+  const handleConfigExitRequest = useEffectEvent(() => {
+    if (updater.installing || deleting.current) return;
+    if (configActivity.busy) { showToast("配置操作仍在进行，请稍后退出。", true); return; }
+    const exit = () => { void api.confirmConfigExit().catch((e) => showToast(String(e), true)); };
+    if (configActivity.dirty) {
+      setSettingsOpen(false);
+      updater.closeModal();
+      setConfigNavigation({ label: "退出应用", action: exit });
+    } else {
+      exit();
+    }
+  });
+
+  useEffect(() => {
+    if (isTauri()) void api.setConfigGuard(configActivity).catch(() => showToast("暂时无法检查未保存的配置。", true));
+  }, [configActivity, showToast]);
+
+  useEffect(() => {
+    const beforeUnload = (event: BeforeUnloadEvent) => handleBeforeUnload(event);
+    window.addEventListener("beforeunload", beforeUnload);
+    const unlistenExit = isTauri() ? listen("config-exit-requested", () => handleConfigExitRequest()) : null;
+    const unlistenSettings = isTauri() ? listen("app-settings-requested", () => openSettingsFromMenu()) : null;
+    return () => {
+      window.removeEventListener("beforeunload", beforeUnload);
+      void unlistenExit?.then((off) => off()).catch(() => {});
+      void unlistenSettings?.then((off) => off()).catch(() => {});
+    };
+  }, []);
 
   useEffect(() => {
     if (!hostConnected) return;
@@ -600,17 +630,8 @@ export default function App() {
 
   return <TerminalActionsProvider
     host={activeHost}
-    blocked={sessionActionsBusy || configActivity.busy || updater.installing}
-    currentVersion={updater.currentVersion}
-    onCheckUpdates={updater.checkNow}
+    onOpenSettings={openSettingsFromTerminal}
     toast={showToast}
-    remoteHosts={{
-      sshHosts: remote.sshHosts,
-      sshHostsError: remote.sshHostsError,
-      enabledHosts,
-      refresh: remote.refreshSshHosts,
-      setEnabled: setHostEnabled,
-    }}
   >
     <div className="app" inert={batchDeleteProgress !== null}>
       <ResizableLayout
@@ -744,20 +765,22 @@ export default function App() {
         )}
       </ResizableLayout>
 
-      {updater.modalOpen && (
-        <UpdateModal
-          status={updater.status}
-          onClose={updater.closeModal}
-          onCheckNow={updater.checkNow}
-          onStartUpdate={updater.startUpdate}
-          onInstallReady={updater.installReady}
-          onRelaunchInstalled={updater.relaunchInstalled}
-          onQuitInstalled={updater.quitInstalled}
-          onCancelDownload={updater.cancelDownload}
-          onSkipVersion={updater.skipVersion}
-          onRetry={updater.retry}
-          onOpenError={msg => showToast(msg, true)}
+      {settingsOpen && (
+        <SettingsModal
+          onClose={closeSettings}
+          remoteHosts={{
+            sshHosts: remote.sshHosts,
+            sshHostsError: remote.sshHostsError,
+            enabledHosts,
+            refresh: remote.refreshSshHosts,
+            setEnabled: setHostEnabled,
+          }}
+          updater={updater}
         />
+      )}
+
+      {updater.modal && (
+        <UpdateModal updater={updater} onOpenError={msg => showToast(msg, true)} />
       )}
 
       {configNavigation && <ConfirmDialog title="放弃未保存的修改？" message={`${configNavigation.label}后，未保存的配置将丢失。`} confirmLabel="放弃修改" onCancel={() => setConfigNavigation(null)} onConfirm={() => {
@@ -777,9 +800,18 @@ export default function App() {
         onCancel={() => setOperation(current => current?.kind === "previewEmpty" ? null : current)}
       />}
       {batchDeleteProgress && <BatchDeleteProgress {...batchDeleteProgress} />}
-      <div className={toast ? toast.error ? "toast error" : "toast" : undefined}
-        role="status" aria-live="polite" aria-atomic="true">
-        {toast?.msg}
+      <div
+        className={toast ? (toast.error ? "toast error" : "toast") : updater.showCheckProgress ? "toast toast-progress" : undefined}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {toast ? toast.msg : updater.showCheckProgress ? (
+          <>
+            <UiIcon icon={LoaderCircle} size={14} className="spin" />
+            <span>正在检查更新…</span>
+          </>
+        ) : null}
       </div>
     </div>
   </TerminalActionsProvider>;

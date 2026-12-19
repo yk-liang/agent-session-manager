@@ -24,7 +24,8 @@ import type {
   EmptySessionTarget,
   SessionMeta,
   SessionRef,
-  UpdateStatus,
+  UpdateCheckSource,
+  UpdateState,
 } from "./types";
 
 const hostArg = (host: HostId): { host?: string } => (host === null ? {} : { host });
@@ -358,11 +359,16 @@ export const setConfigGuard = (activity: ConfigActivity) =>
 export const confirmConfigExit = () => invoke<void>("confirm_config_exit");
 export const setDeleteGuard = (active: boolean) => invoke<void>("set_delete_guard", { active });
 
-export const getUpdateState = () => invoke<UpdateStatus>("get_update_state");
-export const checkForUpdate = (manual: boolean) => invoke<UpdateStatus>("check_for_update", { manual });
-export const downloadUpdate = () => invoke<UpdateStatus>("download_update");
-export const cancelUpdateDownload = () => invoke<UpdateStatus>("cancel_update_download");
-export const installAndRestartUpdate = (discardConfigDraft = false) =>
-  invoke<void>("install_and_restart_update", { discardConfigDraft });
+export const getUpdateState = () => invoke<UpdateState>("get_update_state");
+export const checkForUpdate = (source: UpdateCheckSource) =>
+  invoke<UpdateState>("check_for_update", { source });
+export const downloadUpdate = (artifactId: string, replaceReadyArtifactId: string | null = null) =>
+  invoke<UpdateState>("download_update", { artifactId, replaceReadyArtifactId });
+export const cancelUpdateDownload = (taskId: number) =>
+  invoke<UpdateState>("cancel_update_download", { taskId });
+export const discardReadyUpdate = (artifactId: string) =>
+  invoke<UpdateState>("discard_ready_update", { artifactId });
+export const installAndRestartUpdate = (artifactId: string, discardConfigDraft = false) =>
+  invoke<UpdateState>("install_and_restart_update", { artifactId, discardConfigDraft });
 export const relaunchInstalledUpdate = (quitOnly = false, discardConfigDraft = false) =>
-  invoke<void>("relaunch_installed_update", { quitOnly, discardConfigDraft });
+  invoke<UpdateState>("relaunch_installed_update", { quitOnly, discardConfigDraft });

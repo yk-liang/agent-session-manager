@@ -37,7 +37,7 @@
 
 Requires **macOS 13 or later** on Apple silicon or Intel. Download the universal DMG, open it, and drag **Agent Session Manager** to **Applications**. [Releases](https://github.com/yk-liang/agent-session-manager/releases/latest)
 
-The app supports **in-app updates**: when a new stable release is published on GitHub, an update icon appears in the bottom of the sidebar so you can review release notes, verify the signed update archive, replace the app, and relaunch directly in-app. You can also check manually via **Agent Session Manager → 检查更新…** or toggle automatic checks in **设置…** (⌘,). Installations on `v0.1.41` or earlier need one final manual update to a build with the updater enabled.
+The app supports **in-app updates**: when a new stable release is published on GitHub, an update entry appears at the bottom of the sidebar so you can open release notes, download and verify the signed archive in the background, and explicitly install and relaunch when ready. **Agent Session Manager → 检查更新** checks quietly in the background without stealing focus, while **设置…** (⌘,) shows inline update status, last check time, automatic check toggle, download progress, and manual re-check controls. Installations on `v0.1.41` or earlier need one final manual update to a build with the updater enabled.
 
 Apple has not notarized the release. If macOS blocks the first launch, verify the download source before allowing the app to open. [Apple’s instructions](https://support.apple.com/en-us/102445)
 Because releases use ad-hoc signing, macOS permissions or endpoint security tools may ask you to re-allow access after an in-app update.

@@ -2,289 +2,403 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "./api";
-import type { ConfigActivity, UpdateStatus } from "./types";
-import { sidebarUpdateIndicator, UpdateCheckScheduler } from "./updateScheduler";
+import type { ConfigActivity, UpdateCandidate, UpdateCheckSource, UpdateState } from "./types";
+import {
+  INITIAL_UPDATE_STATE,
+  isAutoCheckPaused,
+  isUpdateCheckBlocked,
+  isValidUpdateState,
+  menuCheckToast,
+  readyDivergence,
+  RELEASES_LATEST_URL,
+  sidebarUpdateIndicator,
+} from "./updateModel";
+import { UpdateCheckScheduler } from "./updateScheduler";
+import { useDelayedBusy } from "./useDelayedBusy";
 import { useUiPreference } from "./useUiPreference";
 
-const INITIAL_STATUS: UpdateStatus = { currentVersion: "", phase: "idle" };
-
-function isValidStatus(value: unknown): value is UpdateStatus {
-  return value !== null && typeof value === "object" && typeof (value as UpdateStatus).phase === "string";
-}
+export type UpdateModalView =
+  | { kind: "details"; candidate: UpdateCandidate }
+  | { kind: "task" };
 
 interface Options {
   blockedBySessionAction: boolean;
   configActivity: ConfigActivity;
+  settingsOpen: boolean;
+  closeSettings: () => void;
   protectConfig: (action: () => void, label: string) => void;
   showToast: (msg: string, error?: boolean) => void;
 }
 
+const hasAnyModal = () => Boolean(document.querySelector('[aria-modal="true"]'));
+const hasForeignModal = () =>
+  Boolean(document.querySelector('[aria-modal="true"]:not(.settings-modal):not(.update-modal)'));
+
 export function useAppUpdater({
   blockedBySessionAction,
   configActivity,
+  settingsOpen,
+  closeSettings,
   protectConfig,
   showToast,
 }: Options) {
   const [preference, setPreference] = useUiPreference("updates");
-  const [status, setStatus] = useState<UpdateStatus>(INITIAL_STATUS);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [status, setStatus] = useState<UpdateState>(INITIAL_UPDATE_STATE);
+  const [modal, setModal] = useState<UpdateModalView | null>(null);
+  const [windowFocused, setWindowFocused] = useState(
+    () => typeof document === "undefined"
+      || (document.visibilityState !== "hidden" && document.hasFocus()),
+  );
 
-  const modalOpenRef = useRef(modalOpen);
-  modalOpenRef.current = modalOpen;
-  const statusRef = useRef(status);
-  statusRef.current = status;
-  const blockedRef = useRef(blockedBySessionAction);
-  blockedRef.current = blockedBySessionAction;
-  const configRef = useRef(configActivity);
-  configRef.current = configActivity;
+  const activeModal: UpdateModalView | null = status.task.kind === "installing"
+    ? { kind: "task" }
+    : modal;
 
-  // 仅在同一连续前台操作（弹窗全程未关闭）中沿用本次「放弃未保存修改」确认；
-  // 一旦转后台、关闭弹窗、取消或安装受阻即清零，确保后续新编辑的草稿必然重新确认。
-  const autoInstallRef = useRef(false);
-  const discardDraftConfirmedRef = useRef(false);
+  const live = useRef({
+    status,
+    modal: activeModal,
+    settingsOpen,
+    blocked: blockedBySessionAction,
+    config: configActivity,
+    skippedVersion: preference.skippedVersion,
+    windowFocused,
+  });
+  live.current = {
+    status,
+    modal: activeModal,
+    settingsOpen,
+    blocked: blockedBySessionAction,
+    config: configActivity,
+    skippedVersion: preference.skippedVersion,
+    windowFocused,
+  };
+
   const lastSeqRef = useRef(-1);
+  const lastHandledCheckIdRef = useRef(0);
   const checkAttemptRef = useRef(0);
   const schedulerRef = useRef<UpdateCheckScheduler | null>(null);
 
-  const runInstall = useCallback((discardConfigDraft: boolean) => {
-    if (blockedRef.current || configRef.current.busy) {
-      discardDraftConfirmedRef.current = false;
-      showToast("请等待当前操作完成后再安装更新。", true);
+  const menuCheckInFlight = status.check.inFlight && status.check.source === "menu";
+  const delayedMenuCheck = useDelayedBusy(menuCheckInFlight, 1000, 0);
+  const [hasModalOverlay, setHasModalOverlay] = useState(false);
+
+  useEffect(() => {
+    if (!delayedMenuCheck) {
+      setHasModalOverlay(false);
       return;
     }
-    setModalOpen(true);
-    void api.installAndRestartUpdate(discardConfigDraft).catch(error => {
-      discardDraftConfirmedRef.current = false;
-      showToast(String(error), true);
-    });
-  }, [showToast]);
+    const sync = () => setHasModalOverlay(hasAnyModal());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, [delayedMenuCheck]);
 
-  const applyBackendStatus = useEffectEvent((next: UpdateStatus) => {
-    // 后端快照携带单调递增序号 seq；拒绝乱序或迟到的旧命令响应倒灌覆盖更新状态。
-    if (typeof next.seq === "number") {
-      if (next.seq <= lastSeqRef.current) return;
-      lastSeqRef.current = next.seq;
-    }
-    const previousPhase = statusRef.current.phase;
-    statusRef.current = next;
+  const showCheckProgress = menuCheckInFlight
+    && delayedMenuCheck
+    && !settingsOpen
+    && !activeModal
+    && windowFocused
+    && !hasModalOverlay;
+
+  const updateWindowFocus = useCallback((focused: boolean) => {
+    live.current.windowFocused = focused;
+    setWindowFocused(focused);
+  }, []);
+
+  const canShowPassiveToast = useCallback(() => (
+    !live.current.settingsOpen
+    && !live.current.modal
+    && live.current.windowFocused
+    && !hasAnyModal()
+  ), []);
+
+  const applyBackendStatus = useCallback((next: UpdateState) => {
+    if (next.seq <= lastSeqRef.current) return;
+    lastSeqRef.current = next.seq;
+
+    const previous = live.current.status;
+    live.current.status = next;
     setStatus(next);
 
-    if (previousPhase === "downloading" && next.phase === "readyToInstall") {
-      const canAutoInstall = autoInstallRef.current
-        && modalOpenRef.current
-        && !blockedRef.current
-        && !configRef.current.busy
-        && (!configRef.current.dirty || discardDraftConfirmedRef.current);
-      const discardConfirmed = discardDraftConfirmedRef.current;
-      autoInstallRef.current = false;
-      discardDraftConfirmedRef.current = false;
-      if (canAutoInstall) {
-        runInstall(discardConfirmed);
-      } else if (!modalOpenRef.current) {
-        showToast(`新版本 v${next.info.version} 已下载就绪，点击侧栏更新图标即可重启安装。`);
+    if (!next.check.inFlight && next.check.id > lastHandledCheckIdRef.current) {
+      lastHandledCheckIdRef.current = next.check.id;
+      if (next.check.source && next.check.source !== "auto") {
+        schedulerRef.current?.recordManualCheckFinished();
+      }
+      if (next.check.source === "menu" && canShowPassiveToast()) {
+        const feedback = menuCheckToast(next, live.current.skippedVersion);
+        if (feedback) showToast(feedback.msg, feedback.error);
+      }
+    }
+
+    const prevTask = previous.task.kind;
+    if (next.task.kind === "installing") {
+      closeSettings();
+      setModal({ kind: "task" });
+      return;
+    }
+    if (
+      prevTask === "installing"
+      && (next.task.kind === "error" || next.task.kind === "installedPendingRestart")
+    ) {
+      setModal({ kind: "task" });
+      return;
+    }
+    if (prevTask === "downloading" && next.task.kind === "ready") {
+      if (canShowPassiveToast()) {
+        showToast(`v${next.task.info.version} 已下载就绪，点击侧栏即可安装并重启。`);
       }
       return;
     }
-
-    if (previousPhase === "downloading" && next.phase === "error") {
-      autoInstallRef.current = false;
-      discardDraftConfirmedRef.current = false;
-      if (!modalOpenRef.current) {
-        showToast("更新下载失败，点击侧栏更新图标查看详情或重试。", true);
+    if (prevTask === "downloading" && next.task.kind === "error") {
+      if (canShowPassiveToast()) {
+        showToast("更新下载失败，点击侧栏查看详情或重试。", true);
       }
       return;
     }
-
-    if (next.phase !== "downloading" && next.phase !== "installing") {
-      autoInstallRef.current = false;
-      discardDraftConfirmedRef.current = false;
+    if (next.task.kind === "idle" && live.current.modal?.kind === "task") {
+      setModal(null);
     }
-  });
+  }, [canShowPassiveToast, closeSettings, showToast]);
 
-  const performCheck = useCallback(async (manual: boolean) => {
+  const runCommand = useCallback((
+    promise: Promise<UpdateState>,
+    onSuccess?: (result: UpdateState) => void,
+  ) => {
+    void promise.then(result => {
+      if (!isValidUpdateState(result)) return;
+      applyBackendStatus(result);
+      onSuccess?.(result);
+    }).catch(error => {
+      showToast(String(error), true);
+    });
+  }, [applyBackendStatus, showToast]);
+
+  const performCheck = useCallback(async (source: UpdateCheckSource) => {
     if (!isTauri()) return;
     const attempt = ++checkAttemptRef.current;
     const startSeq = lastSeqRef.current;
-    if (manual) setModalOpen(true);
     try {
-      const result = await api.checkForUpdate(manual);
-      if (isValidStatus(result)) applyBackendStatus(result);
+      const result = await api.checkForUpdate(source);
+      if (isValidUpdateState(result)) applyBackendStatus(result);
     } catch (error) {
-      // 仅当本次检查仍是最新请求且尚未收到更新的终态快照时，才展示 IPC 异常错误，防止迟到拒绝覆盖最新状态。
       const isStale = attempt !== checkAttemptRef.current
-        || (lastSeqRef.current > startSeq && statusRef.current.phase !== "checking");
-      if (manual && !isStale) {
-        setStatus(current => ({
-          currentVersion: current.currentVersion,
-          phase: "error",
-          manual: true,
-          stage: "check",
-          message: String(error),
-          info: null,
-          releaseUrl: "https://github.com/yk-liang/agent-session-manager/releases/latest",
-          readyInfo: current.phase === "readyToInstall"
-            ? current.info
-            : current.phase === "error"
-              ? current.readyInfo
-              : null,
-        }));
+        || (lastSeqRef.current > startSeq && !live.current.status.check.inFlight);
+      if (source !== "auto" && !isStale) {
+        const message = String(error);
+        const next: UpdateState = {
+          ...live.current.status,
+          check: {
+            ...live.current.status.check,
+            inFlight: false,
+            source,
+            checkedAt: Date.now(),
+            outcome: { kind: "error", message, releaseUrl: RELEASES_LATEST_URL },
+          },
+        };
+        live.current.status = next;
+        setStatus(next);
+        schedulerRef.current?.recordManualCheckFinished();
+        if (source === "menu" && canShowPassiveToast()) showToast(message, true);
       }
-    } finally {
-      if (manual) schedulerRef.current?.recordManualCheckFinished();
     }
-  }, []);
+  }, [applyBackendStatus, canShowPassiveToast, showToast]);
 
-  /** 菜单栏「检查更新…」与设置弹窗「立即检查更新」共享同一入口语义。 */
-  const requestManualCheck = useCallback(() => {
-    if (blockedRef.current || configRef.current.busy) {
+  const checkFromSettings = useCallback(() => {
+    if (live.current.blocked || live.current.config.busy) {
       showToast("请等待当前操作完成后再检查更新。", true);
       return;
     }
-    const phase = statusRef.current.phase;
-    if (phase === "downloading" || phase === "installing" || phase === "installedPendingRestart") {
-      setModalOpen(true);
-      return;
-    }
-    void performCheck(true);
+    if (isUpdateCheckBlocked(live.current.status.task)) return;
+    void performCheck("settings");
   }, [performCheck, showToast]);
 
   const handleMenuCheckRequest = useEffectEvent(() => {
-    requestManualCheck();
+    if (live.current.settingsOpen) {
+      checkFromSettings();
+      return;
+    }
+    const canToast = live.current.windowFocused && !hasAnyModal();
+    if (live.current.blocked || live.current.config.busy) {
+      if (canToast) showToast("请等待当前操作完成后再检查更新。", true);
+      return;
+    }
+    const task = live.current.status.task;
+    if (task.kind === "downloading") {
+      if (canToast) showToast(`正在后台下载 v${task.info.version}，可在侧栏或设置中查看进度。`);
+      return;
+    }
+    if (task.kind === "installing") return;
+    if (task.kind === "installedPendingRestart") {
+      if (canToast) showToast(`v${task.info.version} 已安装，点击侧栏即可重启应用。`);
+      return;
+    }
+    void performCheck("menu");
   });
 
   useEffect(() => {
-    if (!isTauri()) return;
+    const onFocus = () => updateWindowFocus(true);
+    const onBlur = () => updateWindowFocus(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") updateWindowFocus(false);
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    if (!isTauri()) {
+      return () => {
+        window.removeEventListener("focus", onFocus);
+        window.removeEventListener("blur", onBlur);
+        document.removeEventListener("visibilitychange", onVisibility);
+      };
+    }
+
     let active = true;
     void api.getUpdateState().then(result => {
-      if (active && isValidStatus(result)) applyBackendStatus(result);
+      if (!active || !isValidUpdateState(result)) return;
+      lastHandledCheckIdRef.current = Math.max(lastHandledCheckIdRef.current, result.check.id);
+      applyBackendStatus(result);
     }).catch(() => {});
 
-    const stateListener = listen<UpdateStatus>("app-update-state", event => {
-      if (active && isValidStatus(event.payload)) applyBackendStatus(event.payload);
+    const stateListener = listen<UpdateState>("app-update-state", event => {
+      if (active && isValidUpdateState(event.payload)) applyBackendStatus(event.payload);
     });
     const menuListener = listen("app-update-check-requested", () => {
       if (active) handleMenuCheckRequest();
     });
     const focusListener = listen<boolean>("session-window-focus", event => {
-      if (active && event.payload) schedulerRef.current?.notifyFocus();
+      if (!active) return;
+      const focused = Boolean(event.payload);
+      updateWindowFocus(focused);
+      if (focused) schedulerRef.current?.notifyFocus();
     });
 
-    const scheduler = new UpdateCheckScheduler(() => performCheck(false));
+    const scheduler = new UpdateCheckScheduler(() => performCheck("auto"));
     schedulerRef.current = scheduler;
     return () => {
       active = false;
       scheduler.dispose();
       schedulerRef.current = null;
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
       void stateListener.then(off => off()).catch(() => {});
       void menuListener.then(off => off()).catch(() => {});
       void focusListener.then(off => off()).catch(() => {});
     };
-  }, [performCheck]);
+  }, [applyBackendStatus, performCheck, updateWindowFocus]);
 
+  const autoCheckPaused = isAutoCheckPaused(status.task);
   useEffect(() => {
-    schedulerRef.current?.setEnabled(preference.autoCheck);
-  }, [preference.autoCheck]);
+    schedulerRef.current?.setEnabled(preference.autoCheck && !autoCheckPaused);
+  }, [preference.autoCheck, autoCheckPaused]);
 
-  const startDownload = useCallback((confirmedDiscardDraft: boolean) => {
-    if (blockedRef.current || configRef.current.busy) {
-      discardDraftConfirmedRef.current = false;
-      showToast("请等待当前操作完成后再更新。", true);
-      return;
-    }
-    discardDraftConfirmedRef.current = confirmedDiscardDraft;
-    autoInstallRef.current = true;
-    setModalOpen(true);
-    void api.downloadUpdate().then(result => {
-      if (isValidStatus(result)) applyBackendStatus(result);
-    }).catch(error => {
-      autoInstallRef.current = false;
-      discardDraftConfirmedRef.current = false;
-      showToast(String(error), true);
-    });
-  }, [showToast]);
+  const openDetails = useCallback((candidate: UpdateCandidate) => {
+    if (hasForeignModal()) return;
+    closeSettings();
+    setModal({ kind: "details", candidate });
+  }, [closeSettings]);
 
-  const requestStartUpdate = useCallback(() => {
-    if (blockedRef.current || configRef.current.busy) {
-      showToast("请等待当前操作完成后再更新。", true);
-      return;
-    }
-    if (configRef.current.dirty) {
-      // 先收起更新弹窗，避免与「放弃未保存修改」确认弹窗重叠。
-      setModalOpen(false);
-      protectConfig(() => startDownload(true), "更新应用");
-      return;
-    }
-    startDownload(false);
-  }, [protectConfig, showToast, startDownload]);
-
-  const requestInstallReady = useCallback(() => {
-    if (blockedRef.current || configRef.current.busy) {
-      showToast("请等待当前操作完成后再安装更新。", true);
-      return;
-    }
-    // 手动触发「重启并安装」时，只要当前仍存在未保存草稿，必须重新确认（不复用此前确认许可）。
-    if (configRef.current.dirty) {
-      setModalOpen(false);
-      protectConfig(() => runInstall(true), "安装更新并重启");
-      return;
-    }
-    runInstall(false);
-  }, [protectConfig, runInstall, showToast]);
-
-  const runRelaunch = useCallback((quitOnly: boolean, discardConfigDraft: boolean) => {
-    if (blockedRef.current || configRef.current.busy) {
-      showToast("请等待当前操作完成后再重启或退出应用。", true);
-      return;
-    }
-    void api.relaunchInstalledUpdate(quitOnly, discardConfigDraft).catch(error => {
-      showToast(String(error), true);
-    });
-  }, [showToast]);
-
-  const relaunchInstalled = useCallback((quitOnly = false) => {
-    if (blockedRef.current || configRef.current.busy) {
-      showToast("请等待当前操作完成后再重启或退出应用。", true);
-      return;
-    }
-    // 重启失败收起弹窗后用户可能又编辑了新草稿；无论再次重启还是退出，均必须遵守未保存草稿保护。
-    if (configRef.current.dirty) {
-      setModalOpen(false);
-      protectConfig(() => runRelaunch(quitOnly, true), quitOnly ? "退出应用" : "重启应用");
-      return;
-    }
-    runRelaunch(quitOnly, false);
-  }, [protectConfig, runRelaunch, showToast]);
-
-  const cancelDownload = useCallback(() => {
-    autoInstallRef.current = false;
-    discardDraftConfirmedRef.current = false;
-    void api.cancelUpdateDownload().then(result => {
-      if (isValidStatus(result)) applyBackendStatus(result);
-    }).catch(error => showToast(String(error), true));
-  }, [showToast]);
+  const openTaskModal = useCallback(() => {
+    if (hasForeignModal()) return;
+    closeSettings();
+    setModal({ kind: "task" });
+  }, [closeSettings]);
 
   const closeModal = useCallback(() => {
-    if (statusRef.current.phase === "installing") return;
-    // 离开或收起更新弹窗后立即清除自动安装与旧草稿放弃许可，
-    // 防止用户后台继续编辑出新草稿后被静默丢弃。
-    autoInstallRef.current = false;
-    discardDraftConfirmedRef.current = false;
-    setModalOpen(false);
+    if (live.current.status.task.kind === "installing") return;
+    setModal(null);
   }, []);
+
+  const runProtectedExitAction = useCallback((
+    label: string,
+    busyMessage: string,
+    execute: (discardConfigDraft: boolean) => void,
+  ) => {
+    if (live.current.blocked || live.current.config.busy) {
+      showToast(busyMessage, true);
+      return;
+    }
+    closeSettings();
+    setModal(null);
+    const run = (discardConfigDraft: boolean) => {
+      if (live.current.blocked || live.current.config.busy) {
+        showToast(busyMessage, true);
+        return;
+      }
+      execute(discardConfigDraft);
+    };
+    if (live.current.config.dirty) {
+      protectConfig(() => run(true), label);
+      return;
+    }
+    run(false);
+  }, [closeSettings, protectConfig, showToast]);
+
+  const installReady = useCallback((artifactId: string) => {
+    runProtectedExitAction(
+      "安装更新并重启",
+      "请等待当前操作完成后再安装更新。",
+      discardConfigDraft => runCommand(api.installAndRestartUpdate(artifactId, discardConfigDraft)),
+    );
+  }, [runCommand, runProtectedExitAction]);
+
+  const relaunchInstalled = useCallback((quitOnly = false) => {
+    runProtectedExitAction(
+      quitOnly ? "退出应用" : "重启应用",
+      "请等待当前操作完成后再重启或退出应用。",
+      discardConfigDraft => {
+        const beforeSeq = lastSeqRef.current;
+        runCommand(api.relaunchInstalledUpdate(quitOnly, discardConfigDraft), result => {
+          if (result.seq > beforeSeq && result.task.kind === "installedPendingRestart") {
+            setModal({ kind: "task" });
+          }
+        });
+      },
+    );
+  }, [runCommand, runProtectedExitAction]);
+
+  const openSidebarAction = useCallback(() => {
+    const current = live.current.status;
+    if (current.task.kind === "idle") {
+      if (current.candidate) openDetails(current.candidate);
+      return;
+    }
+    if (current.task.kind === "ready" && readyDivergence(current) === "matched") {
+      if (current.check.inFlight) {
+        showToast("正在检查更新，请稍候…");
+        return;
+      }
+      installReady(current.task.info.artifactId);
+      return;
+    }
+    openTaskModal();
+  }, [installReady, openDetails, openTaskModal, showToast]);
+
+  const startDownload = useCallback((artifactId: string, replaceReadyArtifactId: string | null = null) => {
+    if (live.current.blocked || live.current.config.busy) {
+      showToast("请等待当前操作完成后再更新。", true);
+      return;
+    }
+    setModal(null);
+    runCommand(api.downloadUpdate(artifactId, replaceReadyArtifactId));
+  }, [runCommand, showToast]);
+
+  const cancelDownload = useCallback((taskId: number) => {
+    setModal(null);
+    runCommand(api.cancelUpdateDownload(taskId));
+  }, [runCommand]);
+
+  const discardReady = useCallback((artifactId: string) => {
+    runCommand(api.discardReadyUpdate(artifactId));
+  }, [runCommand]);
 
   const skipVersion = useCallback((version: string) => {
     setPreference(current => ({ ...current, skippedVersion: version }));
-    setModalOpen(false);
+    setModal(null);
   }, [setPreference]);
-
-  const retry = useCallback(() => {
-    const current = statusRef.current;
-    if (current.phase === "error" && current.stage !== "check" && current.info) {
-      requestStartUpdate();
-      return;
-    }
-    requestManualCheck();
-  }, [requestManualCheck, requestStartUpdate]);
 
   const indicator = useMemo(
     () => sidebarUpdateIndicator(status, preference.skippedVersion),
@@ -292,30 +406,29 @@ export function useAppUpdater({
   );
 
   const sidebarAction = useMemo(
-    () => indicator ? {
-      kind: indicator.kind,
-      label: indicator.label,
-      title: indicator.title,
-      onOpen: () => setModalOpen(true),
-    } : undefined,
-    [indicator],
+    () => indicator ? { ...indicator, onOpen: openSidebarAction } : undefined,
+    [indicator, openSidebarAction],
   );
 
   return {
     status,
-    currentVersion: status.currentVersion,
-    modalOpen,
-    installing: status.phase === "installing",
+    skippedVersion: preference.skippedVersion,
+    modal: activeModal,
+    installing: status.task.kind === "installing",
+    showCheckProgress,
     sidebarAction,
-    checkNow: requestManualCheck,
-    openModal: () => setModalOpen(true),
+    checkFromSettings,
+    openDetails,
+    openTaskModal,
     closeModal,
-    startUpdate: requestStartUpdate,
-    installReady: requestInstallReady,
+    startDownload,
+    cancelDownload,
+    discardReady,
+    installReady,
     relaunchInstalled: () => relaunchInstalled(false),
     quitInstalled: () => relaunchInstalled(true),
-    cancelDownload,
     skipVersion,
-    retry,
   };
 }
+
+export type AppUpdater = ReturnType<typeof useAppUpdater>;
