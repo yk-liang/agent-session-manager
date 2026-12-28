@@ -12,7 +12,7 @@ import { TipTrigger, type TooltipContent } from "./UsageTooltip";
 import CopyButton from "../components/CopyButton";
 import ModelLabel from "../components/ModelLabel";
 import RequestDetail from "./RequestDetail";
-import { requestSessionIds } from "./requestSession";
+import { isEphemeralRequest, requestSessionIds } from "./requestSession";
 import UiIcon from "../components/UiIcon";
 import UsageNumber from "./UsageNumber";
 
@@ -136,6 +136,7 @@ export default memo(function RequestTable({ page, agents, expandedRequestId, onE
                     <UiIcon icon={ArrowUpRight} />
                   </button>}
                 </div>
+                {isEphemeralRequest(event) && <small title="没有可打开的会话记录">临时会话</small>}
               </td>
             </tr>
               {expanded && (

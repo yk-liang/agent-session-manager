@@ -1,4 +1,4 @@
-use crate::usage::{ledger, roots, source::sessions::SessionInventory, AGENTS};
+use crate::usage::{ephemeral, ledger, roots, source::sessions::SessionInventory, AGENTS};
 use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -48,10 +48,11 @@ pub(in crate::usage) fn clear_orphans_at(
             .prepare_cached(
                 "SELECT id,json_extract(data,'$.session'),
                     json_extract(data,'$.request.parentSessionId'),json_extract(data,'$.request.source')
-                 FROM usage_request_events WHERE agent=?1 AND time BETWEEN ?2 AND ?3",
+                 FROM usage_request_events WHERE agent=?1 AND time BETWEEN ?2 AND ?3
+                    AND json_extract(data,'$.request.source') IS NOT ?4",
             )
             .map_err(cleanup_error)?;
-        let mut rows = select.query_map(params![agent, from, through], |row| {
+        let mut rows = select.query_map(params![agent, from, through, ephemeral::SOURCE], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

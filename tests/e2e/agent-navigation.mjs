@@ -13,13 +13,17 @@ try {
     const names = { qoder: 'Qoder', claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', pi: 'Pi' };
     const calls = window.__NAVIGATION__ = [];
     window.__CLAUDE_COUNT__ = 1200;
+    const piUsage = { agent: 'pi', model: 'pi-demo', date: new Date().toISOString().slice(0, 10), bucketStart: null, partial: false,
+      recordCount: 3, requestCount: 3, requestCountIncomplete: false, inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0,
+      reasoningTokens: 0, unclassifiedTokens: 0, totalTokens: 110, inputRecorded: true, outputRecorded: true, costUsd: null, costIncomplete: true,
+      cacheReadIncomplete: false, cacheInputTokens: null, cacheInputReadTokens: 0, cacheInputWriteTokens: 0, cacheExcludedCount: 0 };
     window.__TAURI_INTERNALS__ = { transformCallback: callback => callback, invoke: async (command, args = {}) => {
       calls.push({ command, args });
       if (command === 'list_agents') return Object.entries(names).map(([id, displayName]) => ({ id, displayName, installed: !location.search.includes('empty') && id !== 'pi', supportsFork: false, dataDir: `/Users/demo/.${id}`, deletePolicy: 'trash' }));
       if (command === 'catalog') return { sessions: [], projects: [], warnings: [] };
       if (command === 'count_sessions') return args.agent === 'claude' ? window.__CLAUDE_COUNT__ : null;
       if (command === 'usage_sync_status') return { sequence: 1, revision: 1, updatedAt: Date.now(), syncing: [], recollecting: [], progress: null, failedAgents: [], unavailable: false };
-      if (command === 'read_usage_summary') return { rows: [], syncedAgents: Object.keys(names), revision: '1' };
+      if (command === 'read_usage_summary') return { rows: args.query.from === undefined ? [piUsage] : [], syncedAgents: Object.keys(names), revision: '1' };
       if (command === 'read_request_events') return { events: [], total: 0, page: 1, pageSize: args.query.limit ?? 50, revision: '1' };
       return null;
     } };
@@ -190,6 +194,29 @@ try {
     if (name === '配置') await page.getByText('claude-demo', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(artifactDir, `agent-navigation-${file}.png`) });
   }
+
+  await page.getByRole('button', { name: '全部', exact: true }).click();
+  await switcher.click();
+  await menu.locator('[value="pi"] .dropdown-count').getByText('3', { exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  await chooseAgent(page, 'pi');
+  await page.getByRole('button', { name: '今日', exact: true }).click();
+  await switcher.click();
+  await menu.locator('[value="pi"] .dropdown-count').getByText('0', { exact: true }).waitFor();
+  assert.equal(await menu.locator('[value="pi"]').getAttribute('aria-selected'), 'true', 'an empty period keeps the selected source');
+  await page.keyboard.press('Escape');
+  await tab('会话');
+  assert.equal(await switcher.getAttribute('value'), 'claude');
+  await switcher.click();
+  assert.equal(await menu.locator('[value="pi"]').count(), 0);
+  await page.keyboard.press('Escape');
+  await tab('配置');
+  await page.getByText('claude-demo', { exact: true }).waitFor();
+  assert.equal(await switcher.getAttribute('value'), 'claude');
+  await tab('用量');
+  assert.equal(await switcher.getAttribute('value'), 'pi');
+  console.log(`PASS: a source with recorded usage but no local sessions is selectable only in usage (${engine})`);
+
   await page.goto(`${baseURL}?empty=1`);
   await page.waitForFunction(() => document.querySelector('.agent-switcher .dropdown-trigger')?.value === '');
   assert.ok(await switcher.isDisabled());

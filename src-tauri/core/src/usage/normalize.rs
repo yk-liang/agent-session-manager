@@ -1,5 +1,5 @@
 //! 累计计数和逐响应明细同时存在时只保留一次；参考 ccusage 的 replay/delta 思路。
-use super::{cache::FileCache, types::*};
+use super::{cache::FileCache, ephemeral, types::*};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -233,11 +233,17 @@ pub(super) fn records(agent: &str, files: &BTreeMap<PathBuf, FileCache>) -> Vec<
     }
 }
 
-pub(super) fn requests(agent: &str, files: &BTreeMap<PathBuf, FileCache>) -> Vec<Sample> {
+pub(super) fn requests(agent: &str, mut files: BTreeMap<PathBuf, FileCache>) -> Vec<Sample> {
+    let queued = ephemeral::take_samples(&mut files);
     let failures = if agent == "codex" {
-        super::codex::failures::reconcile(files)
+        super::codex::failures::reconcile(&files)
     } else {
         files.values().flat_map(|file| file.failures.iter().cloned()).collect()
     };
-    unique(agent, failures.into_iter().chain(records(agent, files)))
+    let mut requests = unique(agent, failures.into_iter().chain(records(agent, &files)));
+    if !queued.is_empty() {
+        let unlogged = ephemeral::unlogged(agent, unique(agent, queued), &requests);
+        requests.extend(unlogged);
+    }
+    requests
 }

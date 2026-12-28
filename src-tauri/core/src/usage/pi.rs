@@ -1,6 +1,6 @@
 use super::{
     cache::FileCache,
-    parse::{normalize, recorded_fields, text, timestamp},
+    parse::{normalize, qualified_model, recorded_fields, text, timestamp},
     request_parse::{string, RequestError, RequestMeta, RequestOutcome},
     types::Sample,
 };
@@ -129,16 +129,7 @@ pub(super) fn read_line(value: &Value, offset: u64, path: &Path, file: &mut File
         .or_else(|| text(source.get("modelId")))
         .or_else(|| text(source.get("model")))
         .or_else(|| (!state.model.is_empty()).then_some(state.model.as_str()));
-    let model = match (provider.as_deref(), raw_model) {
-        (Some(provider), Some(model))
-            if model
-                .split_once('/')
-                .is_none_or(|(prefix, _)| prefix != provider) =>
-        {
-            format!("{provider}/{model}")
-        }
-        (_, model) => model.unwrap_or("unknown").into(),
-    };
+    let model = qualified_model(provider.as_deref(), raw_model);
     let request_id = string(&source["responseId"]);
     let key = if let Some(id) = &request_id {
         format!("response:{model}:{id}")

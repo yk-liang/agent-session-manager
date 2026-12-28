@@ -15,13 +15,20 @@ try {
   await page.addInitScript({ content: `(${(function init(fixture, install) {
     const codex = fixture.agents.find(agent => agent.id === 'codex');
     codex.supportsArchivedSessions = true;
-    codex.installed = !location.search.includes('no-codex');
+    if (location.search.includes('no-codex')) {
+      codex.installed = false;
+      fixture.events = fixture.events.filter(event => event.agent !== 'codex');
+    }
     const first = fixture.catalog.sessions[0];
     const sessions = [...fixture.catalog.sessions,
       { ...first, sessionId: 'empty-fixture', title: '空会话样例',
         userCount: 0, assistantCount: 0, realUserCount: 0, assistantTextCount: 0 },
       { ...first, sessionId: 'archived-fixture', title: '归档会话样例', archived: true }];
+    // The fixture seeds default preferences on every load; keep what the app saved before a reload.
+    const preferencesKey = 'agent-session-manager.ui-preferences.v1';
+    const saved = localStorage.getItem(preferencesKey);
     install(fixture);
+    if (saved !== null) localStorage.setItem(preferencesKey, saved);
     const original = window.__TAURI_INTERNALS__.invoke;
     const calls = window.__PREFS_CALLS__ = [];
     window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
@@ -54,7 +61,7 @@ try {
   await checkbox('工具调用').uncheck();
   await checkbox('思考过程').uncheck();
   await checkbox('上下文').check();
-  // Legacy Markdown is enabled by the fixture; an explicit new false must override it.
+  // The fixture enables Markdown; an explicit false must survive the reload.
   await checkbox('Markdown').uncheck();
   await chooseAgent(page, 'qoder');
   await checkbox('空会话').uncheck();
@@ -132,7 +139,11 @@ try {
     [undefined, 100, 'gpt-5-codex', '/Users/demo/Projects/atlas-notes', 'success', 1]);
   const { from, bounds } = (await firstCall('read_usage_summary')).query;
   assert.equal(bounds.length, 8);
-  assert.equal(from, Date.parse('2026-10-28T00:00:00-07:00'));
+  const weekStart = await page.evaluate(() => {
+    const today = new Date();
+    return new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6).getTime();
+  });
+  assert.equal(from, weekStart, 'the restored week follows the current local date');
   await chooseAgent(page, 'codex');
   assert.equal(await combo('请求结果').getAttribute('value'), 'value:failed');
   await prices();
@@ -155,9 +166,10 @@ try {
   await chooseAgent(page, 'codex');
   await prices();
   await page.goto(new URL('?no-codex', baseURL).href);
-  await page.waitForFunction(() => document.querySelector('.agent-switcher .dropdown-trigger')?.value === 'qoder');
+  const fallback = screenshotFixture.agents.find(agent => agent.id !== 'codex').id;
+  await page.waitForFunction(id => document.querySelector('.agent-switcher .dropdown-trigger')?.value === id, fallback);
   await page.waitForFunction(() => window.__PREFS_CALLS__.some(call => call.cmd === 'catalog'));
-  assert.equal((await firstCall('catalog')).agent, 'qoder');
+  assert.equal((await firstCall('catalog')).agent, fallback);
   await tab('用量').click();
   assert.equal(await combo('当前 Agent').getAttribute('value'), 'all');
   await page.waitForFunction(() => window.__PREFS_CALLS__.some(call => call.cmd === 'get_model_prices'));

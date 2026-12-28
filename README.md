@@ -57,6 +57,24 @@ Because releases use ad-hoc signing, macOS permissions or endpoint security tool
 - The app syncs usage while it is open. The first sync may take a few minutes. Synced usage remains available after a session is deleted.
 - To work with sessions on a Linux server, give it a `Host` alias in `~/.ssh/config`, then turn it on under **远程主机 (Remote hosts)** in **设置… (Settings)**. A host switcher appears at the top of the sidebar. While the server is reachable, sessions, configuration, and usage work as they do locally; nothing from the server is stored on your Mac. On the first connection the app uploads a small helper to `~/.cache/com.liangyukun.agent-session-manager/` on the server. If the server needs a password or host-key confirmation, click **在终端中登录 (Log in in Terminal)** and log in once; the app then reuses that SSH connection. Remote costs use the model prices set on your Mac. Resuming a remote session opens `ssh` in your terminal.
 
+### Ephemeral session usage
+
+Track usage from ephemeral sessions on your Mac even while the app is closed. It syncs the next time you open the app. This is off by default. Turn each source on or off under **临时会话用量 (Ephemeral session usage)** in **设置… (Settings)**; your usual commands stay the same.
+
+| Source | Supported runs | What gets installed |
+| --- | --- | --- |
+| Codex | `codex exec --ephemeral` | User hook |
+| Claude Code | `claude -p --no-session-persistence` | User-level mod |
+| Pi | `pi --no-session` | User extension |
+| OpenCode v2 | Server started with `OPENCODE_DB=:memory:` | Global server plugin |
+
+- **Taking effect:** Restart the affected client or server after enabling or removing a source. For Codex, also run `/hooks` and trust the new hook.
+- **Privacy:** Only the model and provider, session and request IDs, time, token usage, and whether the request failed are recorded. Conversations, tool content, working directories, credentials, and error text are not.
+- **Limits:** Remote hosts are not supported. Usage from before you enabled a source cannot be recovered, and nothing is recorded if the installed component is not loaded or is disabled, or if the client returns no usage.
+- **Costs:** Special rates are estimated only from the fields the client returns.
+- **Compatibility:** Verified with Codex 0.180.0, Claude Code 2.1.358, Pi 1.12.0, and OpenCode 2.6.7. These are not minimum versions.
+- **Removal:** Recorded usage is kept. Before uninstalling Agent Session Manager, remove any installed components in Settings.
+
 ## Help and development
 
 Include the app version, agent version, and steps to reproduce when reporting a problem. If you include diagnostics, review any local paths before sharing them. [Report an issue](https://github.com/yk-liang/agent-session-manager/issues)

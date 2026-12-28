@@ -23,6 +23,14 @@ export interface AgentInfo {
   supportsEmptySessionCleanup?: boolean;
 }
 
+export interface UsageIntegration {
+  agent: string;
+  enabled: boolean;
+  path: string;
+  /** 需要人工处理的问题，不影响移除。 */
+  issue?: string;
+}
+
 export interface SessionRef {
   /** 合并视图中指向另一物理来源，缺省沿用当前 Agent。 */
   sourceId?: string;

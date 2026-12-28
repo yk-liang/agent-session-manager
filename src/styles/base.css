@@ -603,6 +603,32 @@ details[open] > summary > .details-caret { transform: rotate(90deg); }
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
 }
+.settings-integration-list {
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.settings-integration-list > li { padding: 6px 8px 6px 10px; }
+.settings-integration-list > li + li { border-top: 1px solid var(--border); }
+.settings-integration-list .notice { margin-top: 6px; }
+.settings-integration-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settings-integration-name { flex: 1; min-width: 0; }
+.settings-integration-details {
+  display: grid;
+  gap: 4px;
+  padding: 4px 0 4px 26px;
+  color: var(--text-dim);
+  font-size: var(--text-meta);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.settings-integration-details > button { justify-self: start; margin-top: 4px; scroll-margin-block: 12px; }
 
 .update-modal { width: 520px; }
 .update-modal-title {

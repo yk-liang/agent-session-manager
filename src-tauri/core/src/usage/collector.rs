@@ -1,5 +1,6 @@
 //! 监听数据目录，按变化的路径更新用量账本。
 use super::{
+    ephemeral,
     service::{self, ProcessLock, RuntimeStatus, Settings},
     ingest::{self, SyncProgress, Synced},
     Store,
@@ -109,6 +110,7 @@ fn relevant(agent: &str, roots: &[PathBuf], event: &Event) -> Changes {
 fn watch(
     control_dir: Option<&Path>,
     roots: &Roots,
+    ephemeral_dir: &Path,
     inbox: Arc<Mutex<Inbox>>,
     sender: SyncSender<()>,
 ) -> Result<notify::RecommendedWatcher, String> {
@@ -135,6 +137,8 @@ fn watch(
         })
         .collect();
     let control = control_dir.map(physical);
+    let ephemeral_ready = ephemeral_dir.is_dir();
+    let ephemeral_physical = physical(ephemeral_dir);
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
         let mut queue = inbox.lock().unwrap_or_else(|e| e.into_inner());
         match result {
@@ -184,6 +188,18 @@ fn watch(
                         queue.changes.entry(id.clone()).or_default().merge(changes);
                     }
                 }
+                // 首次安装时才会创建队列目录，出现后重建监听。
+                queue.check |= !ephemeral_ready && event.paths.contains(&ephemeral_physical);
+                for path in &event.paths {
+                    if let Some(id) = ephemeral::queued_agent(&ephemeral_physical, path) {
+                        // 空路径集只触发队列导入，不扫描会话目录。
+                        queue
+                            .changes
+                            .entry(id.to_owned())
+                            .or_default()
+                            .merge(Changes::Paths(BTreeSet::new()));
+                    }
+                }
             }
             Err(_) => queue.check = true,
         }
@@ -198,8 +214,8 @@ fn watch(
             .map_err(|_| "无法监听后台服务控制目录")?;
     }
     let mut targets = BTreeMap::new();
-    for root in roots.values().flatten() {
-        let mut target = root.as_path();
+    for root in roots.values().flatten().map(PathBuf::as_path).chain([ephemeral_dir]) {
+        let mut target = root;
         while !target.is_dir() {
             target = target.parent().ok_or("无法定位日志监听目录")?;
         }
@@ -515,15 +531,16 @@ impl Collection<'_> {
         let Some(mut roots) = load_roots()? else {
             return Ok(());
         };
+        let ephemeral_dir = ephemeral::directory(&self.ledger);
         let create_watch = |roots: &Roots| {
             watch(
                 self.control_dir,
                 roots,
+                &ephemeral_dir,
                 self.queue.inbox.clone(),
                 self.queue.sender.clone(),
             )
         };
-        let mut watcher = create_watch(&roots);
         let mut pending = Pending::default();
         pending.all(&roots, Instant::now());
         let last_status = RefCell::new(status.clone());
@@ -542,6 +559,8 @@ impl Collection<'_> {
             let _writer = super::ledger::SyncLock::acquire(&self.ledger, cancelled)?;
             Store::open_with_ledger(Some(&self.cache), Some(&self.ledger))
         };
+        // 账本目录此时已创建，可作为计量队列尚不存在时的监听位置。
+        let mut watcher = create_watch(&roots);
         let mut publication = Publication::read(&mut store)?;
         if publication.updated_at > status.updated_at {
             status.updated_at = publication.updated_at;
@@ -622,16 +641,23 @@ impl Collection<'_> {
                     state.progress = Some(progress);
                     publish(&mut state);
                 };
+                let mut logs_synced = false;
                 let collected = (|| {
                     let _writer = super::ledger::SyncLock::acquire(&self.ledger, cancelled)?;
-                    ingest::sync_with_store(
+                    // 计量队列先入账，与会话日志共用一次索引更新。任一方失败都不阻断另一方。
+                    let imported = store
+                        .ledger()
+                        .and_then(|ledger| ephemeral::import(ledger, &ephemeral_dir, &id, cancelled));
+                    let synced = ingest::sync_with_store(
                         &id,
                         &roots[&id],
                         &mut store,
                         scan,
                         cancelled,
                         &progress,
-                    )
+                    );
+                    logs_synced = synced.is_ok();
+                    synced.and_then(|synced| imported.map(|()| synced))
                 })();
                 if cancelled() {
                     break;
@@ -642,10 +668,14 @@ impl Collection<'_> {
                 publication.update(next, &mut state);
                 if collected.is_err() {
                     state.failed_agents.insert(id.clone());
-                    pending.retry(id.clone(), job, Instant::now());
                 } else {
                     state.failed_agents.remove(&id);
+                }
+                // 仅队列导入失败时由定时补查重试，避免推迟日志通知或重复完整采集。
+                if logs_synced {
                     pending.finished(id.clone(), elapsed);
+                } else {
+                    pending.retry(id.clone(), job, Instant::now());
                 }
                 state.progress = None;
                 state.syncing = pending.syncing();
@@ -750,7 +780,14 @@ mod tests {
         };
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let (tx, rx) = mpsc::sync_channel(1);
-        let _watcher = watch(Some(&control), &settings.roots, inbox.clone(), tx).unwrap();
+        let _watcher = watch(
+            Some(&control),
+            &settings.roots,
+            &control.join("ephemeral"),
+            inbox.clone(),
+            tx,
+        )
+        .unwrap();
         std::fs::create_dir_all(&root).unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(inbox.lock().unwrap().changes.contains_key("claude"));
@@ -796,6 +833,18 @@ mod tests {
         ).unwrap();
         std::fs::write(&orphan, format!("{}\n", line("msg_orphan", "orphan", 7))).unwrap();
         std::fs::write(other.join("session.jsonl"), format!("{}\n", line("msg_qoder", "other", 9))).unwrap();
+        let ephemeral = dir.path().join("ephemeral/claude");
+        std::fs::create_dir_all(&ephemeral).unwrap();
+        let enqueue = |id: &str| {
+            let event = serde_json::json!({
+                "v":1,"session":"temporary","id":id,"model":"fixture","at":chrono::Utc::now().timestamp_millis(),
+                "usage":{"input_tokens":10,"output_tokens":4}
+            });
+            let temporary = ephemeral.join(format!("{id}.tmp"));
+            std::fs::write(&temporary, event.to_string())?;
+            std::fs::rename(temporary, ephemeral.join(format!("{id}.json")))
+        };
+        enqueue("before-start").unwrap();
         let roots = Roots::from([("claude".into(), vec![root]), ("qoder".into(), vec![other])]);
         let (queue, receiver) = Queue::new();
         let (publisher, published) = mpsc::channel();
@@ -882,6 +931,23 @@ mod tests {
                 assert_eq!(output("msg_history")?, 3);
                 assert_eq!(output("msg_orphan")?, 7);
                 assert_eq!(revision()?, other_revision);
+
+                let temporary = || db.query_row(
+                    "SELECT count(*) FROM usage_request_events WHERE json_extract(data,'$.request.source')='ephemeral'",
+                    [], |r| r.get::<_, i64>(0),
+                ).map_err(|e| e.to_string());
+                assert_eq!(temporary()?, 1);
+                enqueue("while-running").map_err(|e| e.to_string())?;
+                let mut sequence = recollected.sequence;
+                loop {
+                    let state = settled("ephemeral notification", sequence)?;
+                    sequence = state.sequence;
+                    if state.revision > recollected.revision {
+                        break;
+                    }
+                }
+                assert_eq!(temporary()?, 2);
+                assert_eq!(std::fs::read_dir(&ephemeral).map_err(|e| e.to_string())?.count(), 0);
                 Ok(())
             };
             let result = verify();
