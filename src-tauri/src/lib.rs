@@ -1,3 +1,4 @@
+mod integrations;
 mod remote;
 mod terminal;
 mod updater;
@@ -14,7 +15,7 @@ use tauri::ipc::Channel;
 use tauri::{Emitter, Manager};
 
 pub fn run_usage_collector_if_requested() -> Option<i32> {
-    asm_core::run_usage_collector_if_requested()
+    integrations::codex::capture_if_requested().or_else(asm_core::run_usage_collector_if_requested)
 }
 
 fn app_context() -> tauri::Context {
@@ -243,6 +244,19 @@ async fn search_reference_prices(
 ) -> Result<Vec<pricing::ReferenceSearchItem>, String> {
     run_backend(move || Ok(pricing::search_reference_prices(&query, limit.unwrap_or(30))))
         .await
+}
+
+#[tauri::command]
+async fn list_usage_integrations() -> Result<Vec<integrations::UsageIntegration>, String> {
+    run_backend(|| Ok(integrations::list())).await
+}
+
+#[tauri::command]
+async fn set_usage_integration(
+    agent: String,
+    enabled: bool,
+) -> Result<integrations::UsageIntegration, String> {
+    run_backend(move || integrations::set(&agent, enabled)).await
 }
 
 #[tauri::command]
@@ -622,6 +636,8 @@ pub fn run() {
             delete_custom_price,
             refresh_reference_prices,
             search_reference_prices,
+            list_usage_integrations,
+            set_usage_integration,
             watch_sessions,
             search_conversations,
             cancel_conversation_search,

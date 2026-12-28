@@ -26,6 +26,19 @@ pub(super) fn text(value: Option<&Value>) -> Option<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
 }
+/// Pi 和 OpenCode 的模型 ID 带提供商前缀，已有相同前缀时不重复添加。
+pub(super) fn qualified_model(provider: Option<&str>, model: Option<&str>) -> String {
+    match (provider, model) {
+        (Some(provider), Some(model))
+            if model
+                .split_once('/')
+                .is_none_or(|(prefix, _)| prefix != provider) =>
+        {
+            format!("{provider}/{model}")
+        }
+        (_, model) => model.unwrap_or("unknown").into(),
+    }
+}
 fn number(value: &Value, key: &str) -> u64 {
     count(value.get(key)).unwrap_or(0)
 }

@@ -7,6 +7,7 @@ mod codex;
 mod cold_start_tests;
 pub mod collector;
 mod deletion;
+mod ephemeral;
 #[cfg(test)]
 mod event_tests;
 pub mod events;

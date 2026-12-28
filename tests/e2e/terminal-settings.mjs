@@ -15,7 +15,8 @@ try {
     const callbacks = new Map();
     const listeners = new Map();
     let id = 0;
-    const state = window.__TERMINAL_TEST__ = { requests: [], fail: false, copied: null };
+    const state = window.__TERMINAL_TEST__ = { requests: [], fail: false, copied: null, integrationCalls: [],
+      integrations: ['codex', 'claude', 'pi', 'opencode'].map(agent => ({ agent, enabled: false, path: `/Users/demo/${agent}/usage` })) };
     const session = { sessionId: 'fixture', projectDir: 'fixture', cwd: '/tmp/会话 demo', title: '测试恢复',
       realUserCount: 1, userCount: 1, assistantTextCount: 0, assistantCount: 0, hasTranscript: true };
     state.settings = () => {
@@ -35,6 +36,13 @@ try {
           case 'terminal_options':
             if (location.search.includes('terminal-query-failed')) throw Error('Workspace lookup failed: internal diagnostic');
             return { available: location.search.includes('no-ghostty') ? ['terminal'] : ['terminal', 'ghostty'], automatic: 'terminal' };
+          case 'list_usage_integrations': return structuredClone(state.integrations);
+          case 'set_usage_integration': {
+            state.integrationCalls.push(args);
+            const integration = state.integrations.find(item => item.agent === args.agent);
+            integration.enabled = args.enabled;
+            return { ...integration };
+          }
           case 'resume_in_terminal':
             state.requests.push(args);
             if (state.fail) throw Error('选定的终端已不可用');
@@ -65,8 +73,38 @@ try {
     await selector.waitFor();
   };
   await openSettings();
+  // The selector stays disabled until the terminal options arrive.
+  await selector.and(page.locator(':enabled')).waitFor();
   assert.equal(await selector.locator('.dropdown-value > span').first().textContent(), '自动（当前：Terminal）');
   assert.equal(await settings.locator('.settings-terminal').locator('p, .notice').count(), 0, 'normal settings need no explanatory text below the selector');
+
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 640, height: 420 });
+  await page.waitForFunction(() => innerWidth === 640 && innerHeight === 420);
+  const codex = settings.getByRole('listitem', { name: 'Codex', exact: true });
+  const integrationButton = action => codex.getByRole('button', { name: `${action} Codex 临时会话用量`, exact: true });
+  const integrationCalls = () => page.evaluate(() => window.__TERMINAL_TEST__.integrationCalls);
+  await integrationButton('启用').waitFor();
+  assert.equal(await settings.evaluate(el => el.scrollTop), 0, 'loading integrations keeps the settings at the top');
+  await integrationButton('启用').click();
+  const confirm = codex.getByRole('button', { name: '确认启用', exact: true });
+  assert.ok(await confirm.evaluate(el => {
+    const button = el.getBoundingClientRect(), dialog = el.closest('[role="dialog"]').getBoundingClientRect();
+    return button.top >= dialog.top && button.bottom <= dialog.bottom;
+  }), 'expanding a source reveals its confirmation');
+  await integrationButton('取消').click();
+  assert.equal(await confirm.count(), 0);
+  assert.deepEqual(await integrationCalls(), [], 'nothing is installed before confirmation');
+  await integrationButton('启用').click();
+  await confirm.click();
+  await codex.getByText('已安装', { exact: true }).waitFor();
+  assert.equal(await settings.getByText('已安装', { exact: true }).count(), 1);
+  await integrationButton('移除').click();
+  await integrationButton('启用').waitFor();
+  assert.equal(await codex.getByText('已安装', { exact: true }).count(), 0);
+  assert.deepEqual(await integrationCalls(), [{ agent: 'codex', enabled: true }, { agent: 'codex', enabled: false }]);
+  await page.setViewportSize(viewport);
+
   await chooseOption(page, label, 'ghostty');
   await settings.getByRole('button', { name: '关闭', exact: true }).click();
   await page.reload();
@@ -97,7 +135,7 @@ try {
   await queryError.waitFor();
   assert.equal(await queryError.textContent(), '无法查询终端');
   assert.deepEqual(errors, []);
-  console.log(`PASS: native settings, persisted terminal choices, silent success and failure fallback (${engine})`);
+  console.log(`PASS: native settings, persisted terminal choices, opt-in usage integrations, silent success and failure fallback (${engine})`);
 } finally {
   await browser.close();
 }

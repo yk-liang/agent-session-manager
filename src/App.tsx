@@ -163,7 +163,16 @@ export default function App() {
   const detailAgent = detail?.meta.sourceId === QODER_CN ? cnAgent : currentAgent;
   const directoryAgent = page === "sessions" && detail ? detailAgent : physicalAgent;
   const selectedAgent = currentAgent?.id ?? null;
-  const usageAgent = availableAgents.some(agent => agent.id === preferredAgents.usage) ? preferredAgents.usage : "all";
+  const [requestCounts, setRequestCounts] = useState<ReadonlyMap<string, number | null>>(() => new Map());
+  // 当前主机上出现过用量的来源，切换到没有记录的时间范围后仍可筛选。
+  const [recordedAgents, setRecordedAgents] = useState<ReadonlySet<string>>(() => new Set());
+  const updateRequestCounts = useCallback((counts: ReadonlyMap<string, number | null>) => {
+    setRequestCounts(counts);
+    const recorded = [...counts].filter(([, count]) => count !== 0).map(([id]) => id);
+    setRecordedAgents(current => recorded.every(id => current.has(id)) ? current : new Set([...current, ...recorded]));
+  }, []);
+  const usageOptions = useMemo(() => agents.filter(agent => agent.installed || recordedAgents.has(agent.id)), [agents, recordedAgents]);
+  const usageAgent = usageOptions.some(agent => agent.id === preferredAgents.usage) ? preferredAgents.usage : "all";
   const supportsArchivedSessions = currentAgent?.supportsArchivedSessions;
   const catalogFilter = useMemo(
     () => catalogFilterFor({
@@ -179,7 +188,6 @@ export default function App() {
     activeHost, currentAgent, catalogFilter, catalogActive, sessionActionsBusy || batchMode || !hostConnected, onWatchError, connectionId,
   );
   const sessionCounts = useSessionCounts(activeHost, sessionOptions, filter, catalogCache, selectedAgent, catalogFilter);
-  const [requestCounts, setRequestCounts] = useState<ReadonlyMap<string, number | null>>(() => new Map());
   const catalogWarnings = catalog.warnings;
   const batchBusy = loading || refreshing;
 
@@ -225,6 +233,7 @@ export default function App() {
     setExpandedSessions(new Set());
     setRequestReveal(DEFAULT_CATALOG_FILTER);
     setRequestCounts(new Map());
+    setRecordedAgents(new Set());
     setOperation(null);
   };
 
@@ -239,7 +248,8 @@ export default function App() {
   const selectAgent = (id: string) => {
     if (sessionActionsBusy || mutationRunning.current || id === (page === "usage" ? usageAgent : selectedAgent)) return;
     const source = availableAgents.find(agent => (page === "sessions" ? sessionAgentId(agent.id) : agent.id) === id);
-    if (!source && !(page === "usage" && id === "all")) return;
+    const usageOnly = page === "usage" && (id === "all" || usageOptions.some(agent => agent.id === id));
+    if (!source && !usageOnly) return;
     protectConfig(() => {
       if (source && id !== selectedAgent) {
         selectSessionScope(null);
@@ -627,7 +637,7 @@ export default function App() {
             onChange={selectHost}
           /> : undefined}
           agentSwitcher={<AgentSwitcher collapsed={sidebarCollapsed}
-            agents={page === "sessions" ? sessionOptions : availableAgents} value={page === "usage" ? usageAgent : selectedAgent} allowAll={page === "usage" && !showingRemoteStatus}
+            agents={page === "sessions" ? sessionOptions : page === "usage" ? usageOptions : availableAgents} value={page === "usage" ? usageAgent : selectedAgent} allowAll={page === "usage" && !showingRemoteStatus}
             counts={page === "usage" ? requestCounts : page === "sessions" ? sessionCounts.counts : undefined}
             onOpen={page === "sessions" ? sessionCounts.refresh : undefined}
             placeholder={showingRemoteStatus ? "选择 Agent" : activeHost !== null ? "未找到 Agent 数据" : undefined}
@@ -715,7 +725,7 @@ export default function App() {
           ) : <div className="placeholder">选择 Agent 以查看配置</div>
         ) : page === "usage" ? (
           agentsForHost === null ? <div className="placeholder">正在读取 Agent…</div>
-            : <UsagePanel key={JSON.stringify(activeHost)} host={activeHost} agents={agents} agent={usageAgent} connectionId={connectionId} onRequestCounts={setRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />
+            : <UsagePanel key={JSON.stringify(activeHost)} host={activeHost} agents={agents} agent={usageAgent} connectionId={connectionId} onRequestCounts={updateRequestCounts} onOpenSession={openRequestSession} showToast={showToast} />
         ) : selectedDetail && detailAgent && loadedSession ? (
           <SessionDetailView
             key={selectedSessionKey}

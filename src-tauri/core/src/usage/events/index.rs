@@ -175,7 +175,7 @@ pub(in crate::usage) fn refresh(
             }
             files.insert(path.into(), file);
         }
-        update_sources(&tx, agent, &files, cancel)?;
+        update_sources(&tx, agent, files, cancel)?;
     }
     tx.execute(
         "UPDATE usage_request_index SET indexed=?2 WHERE agent=?1",
@@ -188,11 +188,10 @@ pub(in crate::usage) fn refresh(
 fn update_sources(
     tx: &Connection,
     agent: &str,
-    files: &BTreeMap<PathBuf, FileCache>,
+    files: BTreeMap<PathBuf, FileCache>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let samples = normalize::requests(agent, files);
-    let owner = files.keys().next().ok_or("请求来源为空")?.to_string_lossy();
+    let owner = files.keys().next().ok_or("请求来源为空")?.to_string_lossy().into_owned();
     let owner_id: i64 = tx
         .query_row(
             "SELECT id FROM usage_ledger_sources WHERE agent=?1 AND path=?2",
@@ -219,6 +218,7 @@ fn update_sources(
         )
         .map_err(|_| "无法完成请求来源更新")?;
     }
+    let samples = normalize::requests(agent, files);
     {
         let mut insert = tx.prepare("INSERT INTO usage_request_events
             SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE NOT EXISTS (SELECT 1 FROM usage_removed_requests WHERE id=?1)

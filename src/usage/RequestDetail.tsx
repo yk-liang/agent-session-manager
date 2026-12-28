@@ -1,6 +1,7 @@
 import type { RequestEvent, RequestMetadata } from "./types";
 import { formatDateTime } from "./format";
 import { requestErrorText } from "./metrics";
+import { isEphemeralRequest } from "./requestSession";
 import CopyButton from "../components/CopyButton";
 
 const routineStops = new Set(["end_turn", "stop", "tool_use", "tool-calls"]);
@@ -43,6 +44,7 @@ export default function RequestDetail({ event, client, session, project, copyFee
     ) : "未记录错误信息")],
     ["请求 ID", request.requestId && copyValue(request.requestId, "请求 ID")],
     ["会话", session ? copyValue(session, "会话 ID") : <span className="request-missing">未记录</span>],
+    ["来源", isEphemeralRequest(event) && "临时会话，没有可打开的会话记录"],
     ["类型", request.kind || <span className="request-missing">未记录</span>],
     ["父会话", parentSession && copyValue(parentSession, "父会话 ID")],
     ["请求时间", requestTime(request)],

@@ -25,6 +25,7 @@ import type {
   SessionMeta,
   SessionRef,
   UpdateStatus,
+  UsageIntegration,
 } from "./types";
 
 const hostArg = (host: HostId): { host?: string } => (host === null ? {} : { host });
@@ -50,6 +51,9 @@ export const usageSyncStatus = (host: HostId = null) =>
 export const checkUsageNow = (host: HostId = null) => invoke<void>("check_usage_now", hostArg(host));
 export const recollectUsage = (agent: string, host: HostId = null) =>
   invoke<import("./usage/types").UsageSyncState>("recollect_usage", { agent, ...hostArg(host) });
+export const listUsageIntegrations = () => invoke<UsageIntegration[]>("list_usage_integrations");
+export const setUsageIntegration = (agent: string, enabled: boolean) =>
+  invoke<UsageIntegration>("set_usage_integration", { agent, enabled });
 let summaryGeneration = Date.now();
 export const nextSummaryGeneration = () => ++summaryGeneration;
 export const readUsageSummary = (

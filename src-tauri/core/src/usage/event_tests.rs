@@ -44,7 +44,7 @@ pub(super) fn assert_index_matches_full(store: &mut Store, agent: &str) {
             }
         }
     }
-    let expected: BTreeMap<_, _> = normalize::requests(agent, &files)
+    let expected: BTreeMap<_, _> = normalize::requests(agent, files)
     .into_iter()
     .filter(|s| {
         s.model != "<synthetic>"
@@ -285,6 +285,157 @@ fn request_events_refine_survive_session_deletion_and_can_be_cleaned() {
     ] {
         assert!(!bytes.windows(secret.len()).any(|b| b == secret.as_bytes()));
     }
+}
+
+fn enqueue(directory: &Path, agent: &str, name: &str, event: Value) -> PathBuf {
+    let path = directory.join(agent).join(name);
+    write(&path, &[event]);
+    path
+}
+
+fn import(store: &mut Store, directory: &Path, agent: &str) -> Result<(), String> {
+    ephemeral::import(store.ledger().unwrap(), directory, agent, &|| false)
+}
+
+#[test]
+fn ephemeral_usage_is_recorded_once_and_kept_by_cleanup_and_reindexing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ledger.sqlite");
+    let queue = ephemeral::directory(&ledger);
+    let t = 1_790_000_000_000i64;
+    let mut store = Store::open_with_ledger(None, Some(&ledger));
+    let cases = [
+        ("codex", "vendor/model", 120, json!({"input_tokens":100,"cached_input_tokens":80,"output_tokens":20,"reasoning_output_tokens":5})),
+        ("claude", "vendor/model", 134, json!({"input_tokens":100,"output_tokens":9,"cache_read_input_tokens":15,"cache_creation_input_tokens":10})),
+        ("pi", "router/vendor/model", 20, json!({"input":10,"output":5,"cacheRead":3,"cacheWrite":2,"totalTokens":20})),
+        ("opencode", "router/vendor/model", 109, json!({"input":85,"output":7,"reasoning":2,"cache":{"read":15,"write":0}})),
+    ];
+    for (agent, _, _, usage) in &cases {
+        let event = |id: &str| json!({
+            "v":1,"session":"temporary","id":id,"at":t,"usage":usage,"provider":"router",
+            "model":"vendor/model","failed":id == "second"
+        });
+        for batch in [&["first"][..], &["first", "second"], &["second"]] {
+            let paths: Vec<_> = batch.iter()
+                .map(|id| enqueue(&queue, agent, &format!("{id}.json"), event(id)))
+                .collect();
+            import(&mut store, &queue, agent).unwrap();
+            assert!(paths.iter().all(|path| !path.exists()));
+        }
+        assert_index_matches_full(&mut store, agent);
+    }
+    drop(store);
+
+    let mut store = Store::open_with_ledger(None, Some(&ledger));
+    let agents = cases.iter().map(|(agent, ..)| agent.to_string()).collect();
+    let db = &mut store.ledger().unwrap().db;
+    assert_eq!(events::clear_orphans_at(db, &agents, None, |_| Ok(Vec::new())).unwrap(), 0);
+    db.execute("UPDATE usage_request_index SET indexed=0", []).unwrap();
+    let result = page(&mut store, EventQuery::default());
+    assert_eq!(result.total, 8);
+    let report = summary::read_from(&mut store, Default::default(), &|| false).unwrap();
+    for (agent, model, total, _) in &cases {
+        let events: Vec<_> = result.events.iter().filter(|event| event.agent == *agent).collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events.iter().filter(|event| event.status == RequestOutcome::Failed).count(), 1);
+        for event in events {
+            assert_eq!((event.tokens.total(), event.model.as_str(), event.time), (*total, *model, t));
+            assert_eq!(event.request.source.as_deref(), Some(ephemeral::SOURCE));
+        }
+        let recorded: u64 = report.rows.iter().filter(|row| row.agent == *agent)
+            .map(|row| row.usage.total_tokens).sum();
+        assert_eq!(recorded, total * 2);
+    }
+}
+
+#[test]
+fn ephemeral_usage_yields_to_session_logs_of_the_same_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = dir.path().join("ephemeral");
+    let logs = dir.path().join("logs");
+    let t = 1_790_000_000_000i64;
+    let mut store = Store::open(None);
+    let claude_event = |id: &str, at: i64| json!({
+        "v":1,"session":"session-one","id":id,"model":"claude-sonnet","at":at,
+        "usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":400,"cache_creation_input_tokens":50}
+    });
+    let times = |store: &mut Store| -> Vec<_> {
+        page(store, EventQuery::default()).events.iter().map(|event| event.time).collect()
+    };
+    enqueue(&queue, "claude", "a.json", claude_event("turn:main:0", t - 60_000));
+    enqueue(&queue, "claude", "b.json", claude_event("turn:main:1", t + 10));
+    enqueue(&queue, "claude", "c.json", claude_event("turn:worker:1", t + 20));
+    import(&mut store, &queue, "claude").unwrap();
+    assert_eq!(times(&mut store), [t + 20, t + 10, t - 60_000]);
+
+    let log = logs.join("claude/a.jsonl");
+    write(&log, &[claude("a", t, 10, true)]);
+    scan("claude", &logs.join("claude"), &mut store);
+    assert_eq!(times(&mut store), [t + 20, t, t - 60_000]);
+
+    fs::remove_file(log).unwrap();
+    enqueue(&queue, "claude", "d.json", claude_event("reused:main:0", t + 60_000));
+    import(&mut store, &queue, "claude").unwrap();
+    assert_eq!(times(&mut store), [t + 60_000, t + 20, t, t - 60_000]);
+    assert_index_matches_full(&mut store, "claude");
+
+    let log = logs.join("codex/a.jsonl");
+    write(&log, &codex_lines(t));
+    scan("codex", &logs.join("codex"), &mut store);
+    enqueue(&queue, "codex", "a.json", json!({
+        "v":1,"session":"codex-session","id":"response-one","model":"gpt-codex","at":t + 2000,
+        "usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":100}
+    }));
+    import(&mut store, &queue, "codex").unwrap();
+    let result = page(&mut store, EventQuery { agent: Some("codex".into()), ..Default::default() });
+    assert_eq!(result.total, 1);
+    assert_eq!(result.events[0].request.source.as_deref(), log.to_str());
+    assert_index_matches_full(&mut store, "codex");
+}
+
+#[test]
+fn ephemeral_queue_keeps_input_until_commit_and_ignores_unsafe_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let queue = dir.path().join("ephemeral");
+    let mut store = Store::open(None);
+    let event = |id: &str| json!({
+        "v":1,"session":"temporary","id":id,"model":"claude","at":1_790_000_000_000i64,
+        "usage":{"input_tokens":1,"output_tokens":1}
+    });
+    let valid = enqueue(&queue, "claude", "valid.json", event("valid"));
+    let mut unknown = event("unknown");
+    unknown["v"] = json!(2);
+    let mut oversized = event("oversized");
+    oversized["padding"] = json!("x".repeat(64 * 1024));
+    let mut unmeasured = event("unmeasured");
+    unmeasured["usage"] = json!({});
+    let rejected = [("unknown.json", unknown), ("oversized.json", oversized), ("unmeasured.json", unmeasured), ("text.json", json!("text"))]
+        .map(|(name, value)| enqueue(&queue, "claude", name, value));
+    let outside = dir.path().join("outside.json");
+    write(&outside, &[event("outside")]);
+    let link = queue.join("claude/link.json");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    fs::create_dir(queue.join("claude/directory.json")).unwrap();
+
+    let db = &store.ledger().unwrap().db;
+    db.execute_batch(
+        "CREATE TRIGGER reject_source BEFORE INSERT ON usage_ledger_sources
+         BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+    ).unwrap();
+    assert!(import(&mut store, &queue, "claude").is_err());
+    assert!(valid.exists());
+    store.ledger().unwrap().db.execute_batch("DROP TRIGGER reject_source;").unwrap();
+    import(&mut store, &queue, "claude").unwrap();
+    assert!(!valid.exists());
+    assert_eq!(page(&mut store, EventQuery::default()).total, 1);
+    for path in rejected {
+        assert!(!path.exists() && path.with_extension("invalid").is_file());
+    }
+    assert!(outside.is_file() && link.is_symlink());
+
+    std::os::unix::fs::symlink(dir.path(), queue.join("pi")).unwrap();
+    assert!(import(&mut store, &queue, "pi").is_err());
+    assert!(outside.is_file());
 }
 
 fn codex(time: i64, kind: &str, payload: Value) -> Value {
@@ -1104,9 +1255,15 @@ fn usage_excludes_a_legacy_open_code_mirror_when_native_claude_usage_is_availabl
     }).to_string()).unwrap();
     let mut store = Store::open(None);
     scan("opencode", dir.path(), &mut store);
+    let queue = dir.path().join("ephemeral");
+    enqueue(&queue, "opencode", "mirror.json", json!({
+        "v":1,"session":"temporary","id":"msg_ephemeral","model":"claude","provider":"claude-agent",
+        "nativeSession":"native","at":t,"usage":{"input":10,"output":10}
+    }));
+    import(&mut store, &queue, "opencode").unwrap();
     let before = page(&mut store, EventQuery::default());
-    assert_eq!(before.total, 1);
-    assert_eq!(before.events[0].model, "claude-agent/claude");
+    assert_eq!(before.total, 2);
+    assert!(before.events.iter().all(|event| event.model == "claude-agent/claude"));
 
     let mut native = claude("native-usage", t - 2_000, 10, true);
     native["sessionId"] = json!("native");

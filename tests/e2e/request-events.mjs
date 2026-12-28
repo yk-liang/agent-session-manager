@@ -539,6 +539,16 @@ try {
   await openWorker.click();
   await page.locator('.detail-body').getByText('关联的 Claude 主会话', { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => window.__EVENTS__.calls.some(call => call.cmd === 'read_session' && call.args.agent === 'claude' && call.args.sessionId === 'session-one')));
+
+  await page.evaluate(() => {
+    const state = window.__EVENTS__;
+    state.fixture.events.find(event => event.agent === 'codex').request.source = 'ephemeral';
+    state.revision = '6'; state.collector.changed();
+  });
+  await usageTab.click();
+  await codex.getByText('临时会话', { exact: true }).waitFor();
+  assert.equal(await openCodex.count(), 0, 'an ephemeral request has no session to open');
+  assert.equal(await openWorker.count(), 1, 'other requests keep their session link');
   assert.deepEqual(errors, []);
   console.log(`PASS: request rows open the correct cross-agent session, resolve the parent and cancel outdated navigation (${engine})`);
 } finally { await browser?.close(); rmSync(dir, { recursive: true, force: true }); }

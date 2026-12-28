@@ -6,6 +6,7 @@ import { Checkbox, CheckboxField } from "./Checkbox";
 import Dropdown from "./Dropdown";
 import Modal from "./Modal";
 import Notice from "./Notice";
+import UsageIntegrations from "./UsageIntegrations";
 
 export interface RemoteHostSettings {
   sshHosts: string[] | null;
@@ -121,6 +122,8 @@ export default function SettingsModal({
           </div>
         </div>
       </section>
+
+      <UsageIntegrations />
     </Modal>
   );
 }

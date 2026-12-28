@@ -3,7 +3,12 @@ import { sessionAgentId } from "../sessionSources.ts";
 import { displaySessionId, sourceProjectKey } from "../utils.ts";
 import type { RequestEvent } from "./types";
 
-export function requestSessionIds({ session, request }: RequestEvent) {
+export const isEphemeralRequest = ({ request }: RequestEvent) => request.source === "ephemeral";
+
+/** 可用于查找会话的 ID；临时会话没有可打开的记录。 */
+export function requestSessionIds(event: RequestEvent) {
+  if (isEphemeralRequest(event)) return [];
+  const { session, request } = event;
   return [...new Set([request.subagentId, session, request.parentSessionId].map(id => id?.trim()).filter((id): id is string => !!id))];
 }
 
